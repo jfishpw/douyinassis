@@ -111,6 +111,8 @@
       <div class="stat"><div class="k">促销次数</div><div class="v" id="stPromo">0</div></div>
       <div class="stat"><div class="k">复读次数</div><div class="v" id="stCode">0</div></div>
       <div class="stat"><div class="k">最近编码</div><div class="v" style="font-size:15px" id="stLastCode">-</div></div>
+      <div class="stat"><div class="k">AI 互动</div><div class="v"><span id="stAi">0</span><small>次</small></div></div>
+      <div class="stat"><div class="k">最近 AI 回复</div><div class="v" style="font-size:13px;line-height:1.4" id="stLastAi">-</div></div>
       <div class="stat"><div class="k">最近促销</div><div class="v" style="font-size:15px" id="stLastPromo">-</div></div>
       <div class="stat"><div class="k">最近欢迎</div><div class="v" style="font-size:15px" id="stLastWelcome">-</div></div>
     </div>
@@ -214,6 +216,78 @@
       </div>
 
       <div class="sep"></div>
+      <h2 style="margin-bottom:12px">AI 互动（大模型回复弹幕）</h2>
+      <div class="grid">
+        <div class="field">
+          <label>大模型 API 地址（B 机 llama-server 填 http://B机IP:8080/v1）</label>
+          <input type="text" id="f_ai_api_base" placeholder="http://192.168.1.100:8080/v1">
+        </div>
+        <div class="field">
+          <label>API Key（本地 llama-server 可留空）</label>
+          <input type="text" id="f_ai_api_key" placeholder="留空即可">
+        </div>
+        <div class="field">
+          <label>模型名称</label>
+          <input type="text" id="f_ai_model" placeholder="qwen3-vl-8b">
+        </div>
+        <div class="field">
+          <label>反馈通道</label>
+          <select id="f_ai_channel">
+            <option value="chat">发到直播间公屏（用本账号发弹幕）</option>
+            <option value="both">发公屏 + 写 reply.txt</option>
+            <option value="file">只写 reply.txt / OBS 叠加页（不发公屏）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>冷却间隔（秒，5~600，公屏建议 20 以上）</label>
+          <input type="number" id="f_ai_cooldown" min="5" max="600" step="1">
+        </div>
+        <div class="field">
+          <label>每分钟最多发几条（1~10，防刷屏）</label>
+          <input type="number" id="f_ai_per_min" min="1" max="10" step="1">
+        </div>
+        <div class="field">
+          <label>单条回复字数上限（10~100）</label>
+          <input type="number" id="f_ai_max_chars" min="10" max="100" step="1">
+        </div>
+        <div class="field">
+          <label>是否带画面截图（接口不支持图片会自动改纯文本）</label>
+          <label class="chk"><input type="checkbox" id="f_ai_vision"> 携带画面截图给模型</label>
+        </div>
+        <div class="field" style="grid-column:1/-1">
+          <label>商品信息/卖点（手填，会放进 AI 上下文；留空则靠画面判断）</label>
+          <input type="text" id="f_ai_product" placeholder="例：手工编织挂件，紫色/粉色，16.9 元包邮，3 号链接">
+        </div>
+      </div>
+      <div class="note" style="margin-top:14px">
+        <b>B 机模型服务（llama-server）</b>：模型必须成对加载主模型 gguf + <b>mmproj</b> 视觉投影文件（漏了 mmproj 就退化成纯文本）。启动示例：<code>llama-server.exe -m Qwen3-VL-8B.gguf --mmproj mmproj.gguf -ngl 99 -c 8192 --host 0.0.0.0 --port 8080</code>。Windows 防火墙只放行本机 IP 访问 8080。<br>
+        <b>OBS 叠加（可选）</b>：浏览器源填 <code>http://127.0.0.1:8765/overlay</code>（透明气泡卡，自动弹出/消失）；或文本（GDI+）源勾选"从文件读取"选同目录的 <code>reply.txt</code>。
+      </div>
+
+      <div class="sep"></div>
+      <h2 style="margin-bottom:12px">语音转写来源（AI 上下文用，编码复读始终用 Windows 字幕）</h2>
+      <div class="grid">
+        <div class="field">
+          <label>转写方案</label>
+          <select id="f_asr_provider">
+            <option value="windows">Windows 实时辅助字幕（默认，零新依赖）</option>
+            <option value="sherpa">sherpa-onnx 流式识别（CPU，支持热词）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>sherpa CPU 线程数（1~8，本机建议 2）</label>
+          <input type="number" id="f_asr_threads" min="1" max="8" step="1">
+        </div>
+        <div class="field" style="grid-column:1/-1">
+          <label>sherpa 模型目录（含 encoder/decoder/joiner 的 .onnx 和 tokens.txt）</label>
+          <input type="text" id="f_asr_model_dir" placeholder="models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20">
+        </div>
+      </div>
+      <div class="note" style="margin-top:14px">
+        <b>sherpa-onnx 与 Windows 字幕怎么选</b>：sherpa 直接识别<b>本机扬声器播放的声音</b>（WASAPI 回环），CPU 流式运行、支持热词（品牌/商品词），不依赖网页字幕层；需要模型文件与依赖 <code>pip install sherpa-onnx pyaudiowpatch numpy</code>。Windows 字幕零部署，但系统负载高时可能丢字、把商品名听错。<b>本开关只影响给 AI 提供的"主播正在说什么"上下文；现有「编码复读」仍按原方式读字幕，不受影响。</b>
+      </div>
+
+      <div class="sep"></div>
       <h2 style="margin-bottom:12px">节奏随机化与频率限制</h2>
       <div class="grid">
         <div class="field">
@@ -265,7 +339,8 @@ const FEATURE_DESC = {
   promo: '定时发送互动话术',
   welcome: '艾特欢迎新进直播间的人',
   like: '空闲时按住 Z 持续点赞',
-  code_echo: '听字幕里的编码，自动发到公屏'
+  code_echo: '听字幕里的编码，自动发到公屏',
+  ai_assistant: '调大模型回复弹幕/互动（需配 API）'
 };
 let latest = null;      // 最近一次 state
 let formDirty = false;  // 用户改过表单就不再自动覆盖
@@ -354,6 +429,18 @@ function fillForm(cfg){
   $('f_code_per_minute').value = cfg.code_echo?.per_minute ?? 2;
   $('f_code_per_code').value = cfg.code_echo?.per_code ?? 2;
   $('f_panel_port').value = cfg.panel?.port ?? 8765;
+  $('f_ai_api_base').value = cfg.ai_assistant?.api_base || '';
+  $('f_ai_api_key').value = cfg.ai_assistant?.api_key || '';
+  $('f_ai_model').value = cfg.ai_assistant?.model || 'qwen3-vl-8b';
+  $('f_ai_channel').value = cfg.ai_assistant?.reply_channel || 'chat';
+  $('f_ai_cooldown').value = cfg.ai_assistant?.cooldown ?? 20;
+  $('f_ai_per_min').value = cfg.ai_assistant?.max_per_minute ?? 2;
+  $('f_ai_max_chars').value = cfg.ai_assistant?.max_chars ?? 40;
+  $('f_ai_vision').checked = cfg.ai_assistant?.use_vision ?? true;
+  $('f_ai_product').value = cfg.ai_assistant?.product_info || '';
+  $('f_asr_provider').value = cfg.asr?.provider || 'windows';
+  $('f_asr_threads').value = cfg.asr?.num_threads ?? 2;
+  $('f_asr_model_dir').value = cfg.asr?.model_dir || '';
   $('f_jitter_enabled').checked = cfg.jitter?.enabled ?? true;
   $('f_jitter_ratio').value = Math.round((cfg.jitter?.ratio ?? 0.1) * 100);
   updateLimits();
@@ -375,6 +462,8 @@ async function refresh(){
     $('stPromo').textContent = s.stats.promo_count;
     $('stCode').textContent = s.stats.code_count ?? 0;
     $('stLastCode').textContent = s.stats.last_code || '-';
+    $('stAi').textContent = s.stats.ai_count || 0;
+    $('stLastAi').textContent = s.stats.last_ai_reply || '-';
     $('stLastPromo').textContent = s.stats.last_promo_at || '-';
     $('stLastWelcome').textContent = s.stats.last_welcome_at || '-';
     $('hintErr').textContent = s.last_error ? ('最近错误：' + s.last_error) : '';
@@ -432,6 +521,36 @@ function collect(){
       interval: Number($('f_like_interval').value),
       hold: Number($('f_like_hold').value),
       key: $('f_like_key').value.trim() || 'z'
+    },
+    ai_assistant: {
+      enabled: cur.ai_assistant?.enabled ?? false,
+      api_base: $('f_ai_api_base').value.trim(),
+      api_key: $('f_ai_api_key').value.trim(),
+      model: $('f_ai_model').value.trim() || 'qwen3-vl-8b',
+      timeout: cur.ai_assistant?.timeout ?? 45,
+      max_tokens: cur.ai_assistant?.max_tokens ?? 96,
+      cooldown: Number($('f_ai_cooldown').value),
+      max_per_minute: Number($('f_ai_per_min').value),
+      max_chars: Number($('f_ai_max_chars').value),
+      hard_max_chars: cur.ai_assistant?.hard_max_chars ?? 60,
+      reply_at_user: cur.ai_assistant?.reply_at_user ?? true,
+      reply_channel: $('f_ai_channel').value,
+      always_write_file: true,
+      reply_file: cur.ai_assistant?.reply_file || 'reply.txt',
+      use_vision: $('f_ai_vision').checked,
+      danmu_limit: cur.ai_assistant?.danmu_limit ?? 25,
+      danmu_context: cur.ai_assistant?.danmu_context ?? 20,
+      context_minutes: cur.ai_assistant?.context_minutes ?? 2,
+      idle_reply_seconds: cur.ai_assistant?.idle_reply_seconds ?? 0,
+      product_info: $('f_ai_product').value.trim()
+    },
+    asr: {
+      provider: $('f_asr_provider').value,
+      model_dir: $('f_asr_model_dir').value.trim(),
+      num_threads: Number($('f_asr_threads').value),
+      capture_mode: cur.asr?.capture_mode || 'loopback',
+      hotwords_file: cur.asr?.hotwords_file || '',
+      hotwords_score: cur.asr?.hotwords_score ?? 1.5
     },
     code_echo: {
       enabled: cur.code_echo?.enabled ?? true,

@@ -10,7 +10,7 @@
 - 断线自动重连：Chrome 被关/页面崩溃后持续重试，Chrome 恢复后自动继续，无需手动重启
 - 暂停 = 配置里的 enabled=false：一套状态，面板改了立即生效（循环每轮重读配置），不需重启
 """
-import sys, os, time, json, re, random, threading, requests, websocket
+import sys, os, time, json, re, random, threading, requests, websocket, subprocess, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -48,7 +48,7 @@ STOP_FLAG  = os.path.join(WORKSPACE, 'run_loop.stop')
 PANEL_HTML = os.path.join(WORKSPACE, 'panel.html')
 
 FEATURES = (('promo', '促销话术'), ('welcome', '欢迎新用户'), ('like', '点赞'),
-            ('code_echo', '编码复读'))
+            ('code_echo', '编码复读'), ('ai_assistant', 'AI 互动'))
 
 # 各间隔参数的取值区间：(下限, 上限, 名称)。
 # 下限就是"最快允许节奏"——频率上限，随机浮动也绝不会突破它。
@@ -68,7 +68,7 @@ JITTER_MAX = 0.5          # 随机浮动比例上限（±50%）
 
 # 默认配置：config.json 里缺的项按这里补
 DEFAULT_CONFIG = {
-    "live_url": "https://live.douyin.com/11351594172",
+    "live_url": "https://live.douyin.com/XXXX",
     "jitter": {
         "enabled": True,          # 间隔随机化：避免固定节奏（更像人工）
         "ratio": 0.1,             # 浮动比例：0.1 = ±10%
@@ -99,6 +99,37 @@ DEFAULT_CONFIG = {
         "per_minute": 2,          # 每分钟最多发几条
         "per_code": 2,            # 同一编码一场最多发几次
     },
+    "ai_assistant": {
+        "enabled": False,         # AI 互动总开关（默认关闭，不破坏现有功能）
+        "api_base": "http://192.168.1.100:8080/v1",  # B 机 llama-server 或任意 OpenAI 兼容接口
+        "api_key": "",            # 本地 llama-server 一般留空；云端 API 填 key
+        "model": "qwen3-vl-8b",
+        "timeout": 45,
+        "max_tokens": 96,
+        "cooldown": 20,           # 两条 AI 回复的最小间隔（秒）
+        "max_per_minute": 2,      # 每分钟最多 AI 发言条数（公屏防刷屏）
+        "max_chars": 40,          # 单条回复目标字数上限
+        "hard_max_chars": 60,     # 含 @昵称 的硬截断上限
+        "reply_at_user": True,    # 回复观众提问时带 @昵称
+        "reply_channel": "chat",  # chat 发公屏 / file 写文件 / both 两者
+        "always_write_file": True, # 同时写 reply.txt（供 OBS 文本源读取）
+        "reply_file": "reply.txt",
+        "use_vision": True,       # 附带画面截图（接口不支持图片会自动降级为纯文本）
+        "danmu_limit": 25,        # 采集最近多少条弹幕
+        "danmu_context": 20,      # 发给模型的弹幕条数
+        "context_minutes": 2,     # 主播语音上下文窗口（分钟）
+        "idle_reply_seconds": 0,  # >0 时，超过该秒数无弹幕触发也做一次补充（默认 0 关闭）
+        "product_info": "",       # 商品信息/卖点补充（手填，会放进上下文）
+        "keywords": [],           # 触发关键词（留空用内置提问词表）
+    },
+    "asr": {
+        "provider": "windows",    # windows（Windows 实时辅助字幕，默认）/ sherpa（sherpa-onnx 流式）
+        "model_dir": "models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
+        "num_threads": 2,         # CPU 线程数（i5-4210U 建议 2）
+        "capture_mode": "loopback", # loopback 系统声音回环
+        "hotwords_file": "",      # 热词文件（一行一个词，选填）
+        "hotwords_score": 1.5,
+    },
     "panel": {
         "enabled": True,          # 是否启用本地控制面板
         "port": 8765,             # 面板端口（改了要重启脚本）
@@ -114,6 +145,9 @@ STATE = {
     'last_promo_at': '',
     'code_count': 0,
     'last_code': '',
+    'ai_count': 0,
+    'last_ai_reply': '',
+    'last_ai_at': '',
     'last_error': '',
 }
 
@@ -304,6 +338,40 @@ def validate_config(cfg):
         except Exception:
             errs.append(f'{name}必须是数字')
 
+    ai = cfg.get('ai_assistant') or {}
+    if not isinstance(ai.get('enabled', False), bool):
+        errs.append('AI 互动开关必须是布尔值')
+    base = str(ai.get('api_base') or '')
+    if ai.get('enabled', False) and not base.startswith(('http://', 'https://')):
+        errs.append('启用 AI 互动时，大模型 API 地址必须以 http:// 或 https:// 开头（如 http://B机IP:8080/v1）')
+    if base and not base.startswith(('http://', 'https://')):
+        errs.append('大模型 API 地址必须以 http:// 或 https:// 开头')
+    for key, lo, hi, name in (('cooldown', 5, 600, 'AI 冷却时间'),
+                              ('max_per_minute', 1, 10, 'AI 每分钟上限'),
+                              ('max_chars', 10, 100, 'AI 单条字数'),
+                              ('timeout', 5, 300, 'AI 请求超时')):
+        try:
+            v = float(ai.get(key, DEFAULT_CONFIG['ai_assistant'][key]))
+            if not (lo <= v <= hi):
+                errs.append(f'{name}需在 {lo} ~ {hi} 之间')
+        except Exception:
+            errs.append(f'{name}必须是数字')
+    ch = ai.get('reply_channel', 'chat')
+    if ch not in ('chat', 'file', 'both'):
+        errs.append('AI 反馈通道只能是 chat（公屏）/ file（写文件）/ both（两者）')
+    kws = ai.get('keywords')
+    if kws is not None and not isinstance(kws, list):
+        errs.append('AI 触发关键词必须是数组（字符串列表）')
+    ac = cfg.get('asr') or {}
+    if (ac.get('provider') or 'windows') not in ('windows', 'sherpa'):
+        errs.append('语音转写来源只能是 windows（Windows 字幕）或 sherpa（sherpa-onnx）')
+    try:
+        nt = int(ac.get('num_threads', 2))
+        if not (1 <= nt <= 8):
+            errs.append('sherpa 线程数需在 1 ~ 8 之间')
+    except Exception:
+        errs.append('sherpa 线程数必须是整数')
+
     jc = cfg.get('jitter') or {}
     if not isinstance(jc.get('enabled', True), bool):
         errs.append('间隔随机化开关必须是布尔值')
@@ -408,6 +476,9 @@ def get_state():
             'like_rounds': STATE['like_rounds'],
             'promo_count': STATE['promo_count'],
             'code_count': STATE.get('code_count', 0),
+            'ai_count': STATE.get('ai_count', 0),
+            'last_ai_reply': STATE.get('last_ai_reply', ''),
+            'last_ai_at': STATE.get('last_ai_at', ''),
             'last_code': STATE.get('last_code', ''),
             'last_promo_at': STATE['last_promo_at'],
             'last_welcome_at': (time.strftime('%H:%M:%S', time.localtime(last_welcome_at[0]))
@@ -461,6 +532,148 @@ class CDPClient:
             self.ws.close()
         except Exception:
             pass
+
+
+# ---------- exe（frozen）模式下的浏览器自启动 ----------
+# 源码版的浏览器逻辑在 start.ps1；exe 版要"双击即用"，这段逻辑搬进程序里。
+# 兼容点与 ps1 保持一致：注册表探测 → 常见位置 → Edge 兜底；必须显式传 --user-data-dir
+# （Chrome M136+ 用默认目录时会静默忽略调试端口）；浏览器已在运行时给出明确指引。
+
+def _cdp_ok(timeout=2):
+    try:
+        requests.get(f'{CDP_URL}/json/version', timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+def _detect_browser():
+    """返回 (浏览器 exe 路径, 默认 user-data-dir)；找不到返回 (None, None)。
+
+    顺序：config.browser.chrome_path → 注册表 App Paths → 常见安装位置 → Edge 兜底。
+    """
+    import winreg
+
+    cfg = CONFIG if isinstance(CONFIG, dict) else {}
+    br = cfg.get('browser') or {}
+    dirs_by_leaf = {
+        'chrome.exe': ['Google', 'Chrome', 'User Data'],
+        'msedge.exe': ['Microsoft', 'Edge', 'User Data'],
+    }
+    la = os.environ.get('LOCALAPPDATA', '')
+
+    exe = str(br.get('chrome_path') or '').strip()
+    if exe and os.path.exists(exe):
+        leaf = os.path.basename(exe).lower()
+        return exe, os.path.join(la, *dirs_by_leaf.get(leaf, dirs_by_leaf['chrome.exe']))
+
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for leaf in ('chrome.exe', 'msedge.exe'):
+            try:
+                key = winreg.OpenKey(hive, 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + leaf)
+                v, _t = winreg.QueryValueEx(key, '')
+                if v and os.path.exists(v):
+                    return v, os.path.join(la, *dirs_by_leaf[leaf])
+            except OSError:
+                continue
+
+    for roots, leaf in (
+        ((os.environ.get('ProgramFiles', ''), os.environ.get('ProgramFiles(x86)', ''), la), 'chrome.exe'),
+        ((os.environ.get('ProgramFiles(x86)', ''), os.environ.get('ProgramFiles', ''), la), 'msedge.exe'),
+    ):
+        for root in roots:
+            if not root:
+                continue
+            sub = ('Google\\Chrome\\Application\\chrome.exe' if leaf == 'chrome.exe'
+                   else 'Microsoft\\Edge\\Application\\msedge.exe')
+            candidate = os.path.join(root, *sub.split('\\'))
+            if os.path.exists(candidate):
+                return candidate, os.path.join(la, *dirs_by_leaf[leaf])
+    return None, None
+
+
+def _browser_running(exe_path):
+    """同路径浏览器是否已在运行（运行中没开调试端口时，再启动会附加到旧实例，端口不生效）。"""
+    try:
+        out = subprocess.run(
+            ['powershell', '-NoProfile', '-Command',
+             '(Get-CimInstance Win32_Process -Filter "Name=\'' + os.path.basename(exe_path) + '\'").ExecutablePath'],
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=20)
+        paths = [ln.strip() for ln in (out.stdout or '').splitlines() if ln.strip()]
+        return any(p.lower() == exe_path.lower() for p in paths)
+    except Exception:
+        return False
+
+
+def _prompt_browser_path():
+    """检测不到浏览器时提示用户手动输入路径，并写进 config.json 持久化。"""
+    try:
+        if not sys.stdin or not sys.stdin.isatty():
+            return None
+    except Exception:
+        return None
+    try:
+        raw = input('未自动找到 Chrome/Edge，请粘贴浏览器 exe 完整路径（例如 C:////Program Files\\Google\\Chrome\\Application\\chrome.exe，直接回车跳过）: ').strip().strip('"')
+    except Exception:
+        return None
+    if not raw or not os.path.exists(raw):
+        return None
+    try:
+        cfg = CONFIG if isinstance(CONFIG, dict) else json.loads(json.dumps(DEFAULT_CONFIG))
+        br = cfg.setdefault('browser', {})
+        br['chrome_path'] = raw
+        with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        log('已把浏览器路径写入 config.json（下次自动使用）')
+        reload_if_changed()
+    except Exception as e:
+        log(f'写入 config 失败（本次仍会使用该路径）: {brief_error(e)}')
+    return raw
+
+
+def ensure_browser():
+    """exe 模式：CDP 不通时自动探测并启动浏览器。返回 True=就绪。"""
+    if not getattr(sys, 'frozen', False):
+        return _cdp_ok()
+    if _cdp_ok():
+        return True
+    exe_path, _default_dir = _detect_browser()
+    if not exe_path:
+        exe_path = _prompt_browser_path()
+        if not exe_path:
+            log('未找到浏览器。请安装 Chrome/Edge，或按上面提示输入路径；也可以在 config.json 的 browser.chrome_path 里填写。')
+            return False
+    # exe 模式固定用**专用配置目录**（不是用户的日常 Chrome 配置）：
+    #   · Chrome 136+ 对默认目录有调试端口限制
+    #   · 日常配置目录被外部强杀后会进入恢复状态，调试端口可能迟迟不监听
+    #   · 专用目录每次秒开，代价是首次要在里面登录一次抖音（扫码）
+    custom = str(((CONFIG or {}).get('browser') or {}).get('user_data_dir') or '').strip()
+    if custom and (os.path.exists(custom) or True):
+        user_data = custom
+    else:
+        user_data = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'douyinassis', 'profile')
+    first_time = not os.path.exists(user_data)
+    if first_time:
+        log('首次运行：会打开一个独立的浏览器配置目录，请在里面登录一次抖音（扫码），之后不再需要')
+    if _browser_running(exe_path):
+        log('检测到浏览器已在运行但没开调试端口：请完全退出浏览器（含托盘图标）后，重新双击 douyinassis.exe')
+        return False
+    log(f'正在启动浏览器: {exe_path}')
+    log(f'配置目录: {user_data}')
+    try:
+        subprocess.Popen([exe_path, '--remote-debugging-port=9222', '--remote-allow-origins=*',
+                          '--user-data-dir=' + user_data, '--no-first-run'],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        log(f'启动浏览器失败: {brief_error(e)}')
+        return False
+    for _ in range(30):
+        time.sleep(1)
+        if _cdp_ok():
+            log('CDP OK: 9222')
+            return True
+    log('CDP 失败：调试端口 30 秒内没有就绪（可能被安全软件拦截）')
+    return False
 
 
 def get_ws():
@@ -784,6 +997,52 @@ def cleanup_files():
             pass
 
 
+OVERLAY_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AI 互动卡片</title>
+<style>
+  html,body{margin:0;padding:0;background:transparent;width:100%;height:100%;overflow:hidden;
+    font-family:"Microsoft YaHei",system-ui,sans-serif}
+  body.normal{background:#141820}
+  #card{position:fixed;left:24px;bottom:24px;max-width:560px;padding:14px 22px;border-radius:14px;
+    background:rgba(18,22,30,.86);border:1.5px solid rgba(255,209,102,.55);color:#fff;
+    font-size:26px;line-height:1.45;box-shadow:0 6px 24px rgba(0,0,0,.35);
+    opacity:0;transform:translateY(12px);transition:opacity .3s ease,transform .3s ease}
+  #card.show{opacity:1;transform:translateY(0)}
+</style>
+</head>
+<body>
+<div id="card"></div>
+<script>
+const params = new URLSearchParams(location.search);
+if (params.get('bg') === 'dark') document.body.classList.add('normal');
+const dur = Math.max(2, parseFloat(params.get('dur') || '8')) * 1000;
+const card = document.getElementById('card');
+let lastSeq = -1, hideTimer = null;
+async function tick(){
+  try{
+    const r = await fetch('/api/reply', {cache:'no-store'});
+    const d = await r.json();
+    if (d.seq !== lastSeq){
+      lastSeq = d.seq;
+      if (d.text){
+        card.textContent = d.text;
+        card.classList.add('show');
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(()=>card.classList.remove('show'), dur);
+      }
+    }
+  }catch(e){}
+}
+setInterval(tick, 1000); tick();
+</script>
+</body>
+</html>
+"""
+
+
 # ---------- 本地控制面板 ----------
 
 class PanelHandler(BaseHTTPRequestHandler):
@@ -812,6 +1071,15 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._send(500, {'ok': False, 'error': f'panel.html 读取失败: {e}'})
         elif path == '/api/state':
             self._send(200, get_state())
+        elif path == '/overlay':
+            self._send(200, OVERLAY_HTML.encode('utf-8'), 'text/html; charset=utf-8')
+        elif path == '/api/reply':
+            self._send(200, {
+                'ok': True,
+                'text': STATE.get('last_ai_reply', ''),
+                'at': STATE.get('last_ai_at', ''),
+                'seq': STATE.get('ai_count', 0),
+            })
         else:
             self._send(404, {'ok': False, 'error': 'not found'})
 
@@ -863,6 +1131,9 @@ def start_panel():
             srv.daemon_threads = True
             threading.Thread(target=srv.serve_forever, daemon=True, name='panel').start()
             log(f'[面板] 控制面板已启动: http://127.0.0.1:{port}')
+            if getattr(sys, 'frozen', False):
+                # exe 双击场景：面板起来后自动在默认浏览器打开（1.5 秒后，等服务确认就绪）
+                threading.Timer(1.5, lambda: webbrowser.open(f'http://127.0.0.1:{port}')).start()
             return port
         except OSError:
             continue
@@ -1167,6 +1438,33 @@ def code_echo_loop(client, stop_flag):
             return
 
 
+# ---------- 第五循环：AI 互动（独立模块，懒加载） ----------
+
+def _start_ai_loop(client, stop_flag):
+    log('[AI] AI 互动线程已启动')
+    try:
+        import ai_interaction
+    except Exception as e:
+        log(f'[AI] ai_interaction.py 加载失败（不影响其他功能）: {brief_error(e)}')
+        return
+    try:
+        def _find_cap():
+            auto = load_uia()
+            return find_caption_block(auto) if auto else None
+        orch = ai_interaction.AIOrchestrator(
+            get_config=lambda: CONFIG,
+            client=client,
+            thread_safe_send=thread_safe_send,
+            state=STATE,
+            find_caption_block_fn=_find_cap,
+            log_fn=log,
+        )
+        orch.run(stop_flag)
+    except Exception as e:
+        if not stop_flag.is_set():
+            log(f'[AI] AI 互动循环异常退出（不影响其他功能）: {brief_error(e, 200)}')
+
+
 # ---------- 四个循环（暂停时轻量空转，收到 stop_flag 才退出） ----------
 
 def promotion_loop(client, stop_flag):
@@ -1322,6 +1620,7 @@ def run_once():
         threading.Thread(target=welcome_loop,   args=(client, stop_flag), daemon=True),
         threading.Thread(target=like_loop,      args=(client, stop_flag), daemon=True),
         threading.Thread(target=code_echo_loop, args=(client, stop_flag), daemon=True),
+        threading.Thread(target=_start_ai_loop, args=(client, stop_flag), daemon=True),
     ]
     for t in threads:
         t.start()
@@ -1381,6 +1680,8 @@ def serve_forever():
             log('收到停止信号（stop.ps1），退出')
             cleanup_files()
             return
+        if getattr(sys, 'frozen', False):
+            ensure_browser()
         log(f'{backoff}s 后重连（Chrome 恢复后会自动继续，无需手动重启）')
         backoff = min(backoff * 2, 60)
 
@@ -1391,8 +1692,17 @@ def main():
     if lock is None:
         return
     _lock_handle = lock
+    if not os.path.exists(CONFIG_FILE):
+        example = os.path.join(WORKSPACE, 'config.example.json')
+        if os.path.exists(example):
+            import shutil
+            shutil.copyfile(example, CONFIG_FILE)
+            log('未找到 config.json，已按 config.example.json 生成一份（面板里可改直播间地址）')
     CONFIG = load_config()
     _config_mtime[0] = _file_mtime()
+    if getattr(sys, 'frozen', False):
+        # exe 模式：浏览器与调试端口的启动也由程序自己完成（源码版由 start.ps1 负责）
+        ensure_browser()
     welcomed = load_welcomed()
     STATE['started_at'] = time.time()
     log(f'配置加载完成：promo={CONFIG["promo"]["enabled"]} welcome={CONFIG["welcome"]["enabled"]} '

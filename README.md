@@ -18,6 +18,7 @@
 | **欢迎新用户** | 检测进入直播间的人，自动 `@用户名` 欢迎 | 每人只欢迎一次，可设最小间隔防刷屏 |
 | **点赞** | 空闲时**按住** Z 键持续点赞 | 与发评论互斥，不抢输入框 |
 | **编码复读** | 读 Windows 实时辅助字幕，听到主播报商品编码就发到公屏 | 中文数字归一化（幺零六 → 106）、价格类数字跳过、三重防刷屏 |
+| **AI 互动**（默认关） | 调大模型结合弹幕提问、主播语音上下文和画面截图生成短回复，和主播/观众互动 | 独立开关；默认用已登录账号发公屏（也可写 reply.txt 走 OBS 卡片）；防自我循环、不翻旧弹幕 |
 
 所有间隔都支持**随机浮动**（默认 ±10%），并各有**最快限制**（下限），避免机械节奏，也不会快过安全值。
 
@@ -100,17 +101,63 @@ copy config.example.json config.json
 3. 只在「编码 / 款号 / 编号 / 货号 / 链接 / 小黄车」附近取 2~6 位数字，中文读法逐位转换
 4. 通过三重闸门 + 随机延迟后，用右下角输入框发到公屏
 
+## AI 互动与语音上下文（v1.5.0 新增，默认关闭）
+
+### 架构（双机版）
+
+- **B 机（推理服务器，如 RX 9060 XT 16G）**：只跑 `llama-server` 提供 OpenAI 兼容 HTTP 接口，不装浏览器/OBS。
+- **A 机（直播机）**：跑本程序 + 浏览器，负责采弹幕、转写主播声音、按需截画面 → 调 B 机接口 → **默认用已登录账号把回复发到直播间公屏**（也可选写 `reply.txt` 给 OBS 文本源，或用内置 OBS 浏览器源气泡页 `http://127.0.0.1:8765/overlay`）。
+
+### 启用步骤
+
+1. **B 机起模型服务**（模型必须成对带 `mmproj` 视觉投影文件，漏了退化成纯文本）：
+
+   ```
+   llama-server.exe -m Qwen3-VL-8B-Instruct-Q4_K_M.gguf --mmproj mmproj.gguf -ngl 99 -c 8192 --cache-type-k q4_0 --cache-type-v q4_0 --flash-attn on --host 0.0.0.0 --port 8080
+   ```
+
+   防火墙只放行 A 机内网 IP 访问 8080，**不要对公网开放**。纯文本模型也能用（接口报不支持图片时会自动改纯文本重试）。
+
+2. **A 机**：控制面板顶部把 **AI 互动** 开关打开，在「AI 互动」区块填：
+   - 大模型 API 地址：`http://<B机IP>:8080/v1`
+   - 反馈通道：默认「发到直播间公屏」（`reply_at_user` 开启时回复观众会带 `@昵称`）
+   - 冷却时间（默认 20 秒）与每分钟上限（默认 2 条）——公屏发言建议保持保守频率
+   - 商品信息（可选，手填卖点/价格辅助 AI 回答）
+
+3. 平台规则提醒：文档原本推荐 OBS 卡片而非公屏是为了规避自动发言风控。公屏通道请务必把冷却/每分钟上限设保守（建议冷却 ≥20 秒、每分钟 ≤2 条）。
+
+### 语音上下文：Windows 字幕 vs sherpa-onnx（可切换）
+
+面板「语音转写来源」下拉选择（`asr.provider`），**只影响给 AI 提供的"主播刚说到什么"上下文；现有「编码复读」固定仍读 Windows 字幕**：
+
+| 方案 | 优点 | 缺点 |
+|------|------|------|
+| **windows**（默认） | 零部署、零依赖，沿用系统实时辅助字幕 | 高负载下偶发丢字、商品名易听错（实测"手工编织"被听成"南荣西木屑"） |
+| **sherpa** | 本地 CPU 流式推理、首字快、**支持热词**（品牌/商品名）、不吃系统字幕层资源；本机（i5-4210U）实测 RTF≈0.33，2 线程可实时运行 | 需装依赖、下载模型（压缩包约 490MB）、直播页声音须开启供回环采集 |
+
+切到 `sherpa` 的步骤：
+
+```
+pip install sherpa-onnx pyaudiowpatch numpy
+python tools/download_sherpa_model.py models
+```
+
+然后在面板里选 `sherpa-onnx`，模型目录填 `models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20`。
+热词文件（`asr.hotwords_file`）一行一个词，中文建议字间加空格（如 `手 工 挂 件`），存 UTF-8 无 BOM。
+
 ## 目录结构
 
 ```
-run_loop.py            主程序：四个循环 + 控制面板服务
+run_loop.py            主程序：四个基础循环 + AI 互动线程 + 控制面板服务
+ai_interaction.py      AI 互动模块（与主程序同目录）
 cdp_client.py          CDP 客户端（与主程序同目录）
 panel.html             控制面板页面（与主程序同目录）
 start.ps1 / stop.ps1   一键启动 / 停止
-config.example.json    配置模板
+config.example.json    配置模板（含 ai_assistant / asr 两节）
 diag_welcome.py        欢迎失效时的诊断脚本
-skill/                 WorkBuddy 技能包源（SKILL.md + 参考文档 + 图标）
-tools/build_skill.py   从根目录文件组装技能包 zip
+skill/                 WorkBuddy 技能包源（SKILL.md + 参考文档；图标在 docs/icon.png）
+tools/build_skill.py   从仓库文件组装技能包 zip
+tools/download_sherpa_model.py   下载并解压 sherpa-onnx 流式模型
 ```
 
 ## 常见问题

@@ -2,7 +2,7 @@
 name: douyin-live-interact
 display_name: 抖音直播间自动互动
 display_name_en: Douyin Live Auto Interaction
-version: 1.4.6
+version: 1.5.0
 author: "jfishpw"
 category: content
 allowed-tools: Read, Write, Edit, Bash
@@ -23,7 +23,7 @@ examples_en:
 
 ## Overview
 
-本技能提供一套配置驱动的抖音网页版直播间自动互动脚本：通过 CDP 控制带调试端口的本机 Chrome，同时运行四个循环——定时发送互动话术（promo，支持多条轮换/随机）、欢迎新进直播间用户（welcome）、空闲时按住 Z 键点赞（like）、以及**编码复读（code_echo）**：读取 Windows 实时辅助字幕，听到主播报商品编码时自动发到公屏。参数集中在 `config.json`，并提供**本地控制面板**（`http://127.0.0.1:8765`）在线暂停/继续各功能、修改全部设置、查看实时状态与日志。
+本技能提供一套配置驱动的抖音网页版直播间自动互动脚本：通过 CDP 控制带调试端口的本机 Chrome，同时运行四个基础循环——定时发送互动话术（promo，支持多条轮换/随机）、欢迎新进直播间用户（welcome）、空闲时按住 Z 键点赞（like）、编码复读（code_echo，读 Windows 实时辅助字幕）；外加一个**默认关闭、可选开启的 AI 互动循环（ai_assistant）**：调用 OpenAI 兼容 HTTP 大模型接口（B 机 llama-server 或云端 API），结合弹幕提问与主播语音上下文生成短回复，默认通过已登录账号发到公屏（与主播、观众互动），也可切换为写 `reply.txt` / OBS 叠加页。AI 互动的"主播在说什么"上下文可选 Windows 实时辅助字幕或 sherpa-onnx 流式识别（WASAPI 回环采系统声音，支持热词）；**编码复读始终读 Windows 字幕，两者互不影响**。参数集中在 `config.json`，并提供**本地控制面板**（`http://127.0.0.1:8765`）在线暂停/继续各功能、修改全部设置、查看实时状态与日志。
 
 ## 前置条件
 
@@ -34,6 +34,7 @@ examples_en:
 - Chrome 能以 `--remote-debugging-port=9222` 启动（脚本内已处理）
 - 抖音网页版已登录（用日常 Chrome 配置目录启动即可带上登录态）
 - 点赞依赖抖音 PC 网页默认快捷键 Z（直播间页面聚焦时生效）
+- **AI 互动额外要求**（不开则不需要）：一个 OpenAI 兼容 HTTP 接口（B 机 `llama-server` 或云端 API），接口地址填入 `ai_assistant.api_base`。如果选 `sherpa` 语音上下文，需 `pip install sherpa-onnx pyaudiowpatch numpy` + 流式中英模型（脚本 `scripts/download_sherpa_model.py` 可自动下载解压，模型非打包在技能内）
 
 ## 工作流程
 
@@ -55,6 +56,22 @@ examples_en:
 | `browser.chrome_path` | 浏览器 exe 完整路径。**留空即自动探测**，换电脑一般不用填 | 空 |
 | `browser.user_data_dir` | 浏览器配置目录。**留空则用 Chrome 默认配置目录并显式传入**（Chrome M136+ 不传该参数会忽略调试端口；路径由 `%LOCALAPPDATA%` 拼出） | 空 |
 | `runtime.python_path` | 指定运行用的 Python（需已装 `requests`/`websocket-client`）。留空则由脚本按依赖自动挑选 | 空 |
+| `ai_assistant.enabled` | **AI 互动总开关（默认 false，不破坏现有功能）**：调用大模型回复弹幕并与主播/观众互动 | `false` |
+| `ai_assistant.api_base` | 大模型接口地址（B 机 llama-server 填 `http://B机局域网IP:8080/v1`，也兼容 OpenAI 兼容云端 API） | `http://192.168.1.100:8080/v1` |
+| `ai_assistant.api_key` | API 密钥（本地 llama-server 可留空） | 空 |
+| `ai_assistant.model` | 模型名（须与 llama-server 加载的模型一致） | `qwen3-vl-8b` |
+| `ai_assistant.reply_channel` | 反馈通道：`chat` 发公屏（默认，用已登录账号发弹幕）/ `both` 公屏+写文件 / `file` 只写文件与 OBS 卡片 | `chat` |
+| `ai_assistant.cooldown` | AI 发言冷却秒数（5~600，公屏建议 ≥20） | `20` |
+| `ai_assistant.max_per_minute` | 每分钟最多 AI 发言条数（1~10） | `2` |
+| `ai_assistant.max_chars` | 单条回复字数上限（10~100） | `40` |
+| `ai_assistant.reply_at_user` | 回复观众提问时带 `@昵称` | `true` |
+| `ai_assistant.use_vision` | 是否附浏览器画面截图给 VLM（接口不支持图片会自动降级纯文本） | `true` |
+| `ai_assistant.reply_file` | 供 OBS 读取的文本文件名 | `reply.txt` |
+| `ai_assistant.product_info` | 手填商品卖点/价格信息（放进 AI 上下文） | 空 |
+| `asr.provider` | 语音上下文来源：`windows`（Windows 实时辅助字幕，默认）/ `sherpa`（sherpa-onnx 流式） | `windows` |
+| `asr.model_dir` | sherpa 模型目录（含 encoder/decoder/joiner onnx 与 tokens.txt） | `models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20` |
+| `asr.num_threads` | sherpa CPU 线程数（i5 双核建议 2） | `2` |
+| `asr.hotwords_file` | sherpa 热词文件路径（一行一个词/空格分字，建议如"星 期 三"） | 空 |
 | `jitter.enabled` | 间隔随机化：所有间隔在设定值上下浮动，避免固定节奏 | `true` |
 | `jitter.ratio` | 浮动比例，`0.1` = ±10%，允许 0~0.5（0%~50%） | `0.1` |
 | `promo.enabled` | 是否发送互动话术 | `true` |
@@ -156,6 +173,11 @@ python run_loop.py
 - **四道闸门防刷屏**：同码冷却、同码次数上限、每分钟总量上限，三者同时生效；发送前再随机延迟 0.6~2 秒，避免"说完立刻复读"的机械感。发送走同一个 `send_lock`，不会和促销/欢迎撞车。
 - **字幕游标必须"先取基线"再增量**（2026-11-15 修的真实 bug）：`CaptionsTextBlock` 的文本是**整场累积**的，不是"当前一句"。所以首次启用、以及从暂停恢复时，都必须把**当前文本长度记为基线**、只处理之后新增的部分。早期实现关闭时把游标重置为 0，导致重新开启后把开启前说过的编码全部补发一遍，还把每分钟配额吃光、当前正在说的编码反而发不出去。改游标相关的代码时务必保持这个顺序：取基线 → 增量 diff → 文本变短时同样只从新内容算起。
 - **换电脑可移植性**（2026-11-11 加固）：启动脚本不再写死浏览器路径与配置目录——依次尝试 `browser.chrome_path` → 注册表 `App Paths\chrome.exe`（HKLM/HKCU）→ 三个常见安装位置 → Edge 兜底；`user_data_dir` 留空时用 `%LOCALAPPDATA%\Google\Chrome\User Data` 拼出默认路径并**显式传 `--user-data-dir`**——**Chrome M136+ 不传该参数会静默忽略 `--remote-debugging-port`**，表现为"浏览器起来了但 9222 连不上"（2026-11-16 实测：不传 11 秒超时，传默认目录 1 秒就绪）。判断"浏览器是否已运行"用 `ExecutablePath` 全等比较，不受同名进程干扰。ps1 保存为 **UTF-8 with BOM**，避免 PowerShell 5.1 在非中文区域按 ANSI 解析导致中文乱码。**选 Python 必须验依赖**：只按命令名去找解释器会踩空——PATH 里可能是个没装 `requests` 的干净 python，启动后主程序秒退，表现为"双击没反应、面板打不开"（2026-11-16 实测）。正确做法是对候选逐个跑 `import requests, websocket` 验通再启动。
+- **AI 互动独立成模块（`ai_interaction.py`）且默认关闭**：只在 `run_loop.py` 里加 `FEATURES` 一项、`DEFAULT_CONFIG` 两节、一个包装线程和配置校验，原四个循环与面板逻辑不变。发公屏必须走 `thread_safe_send`（复用 `send_lock` 和 `send_comment`，不自己另写评论框操作）。
+- **AI 防自循环与防翻旧账**：AI 用本账号发的弹幕会出现在公屏里，必须过滤掉本模块刚发过的文本（`exclude_texts` 精确+子串匹配），否则 AI 会回复自己无限循环；开启开关的第一轮只建弹幕基线，不回复开启前已存在的旧弹幕。
+- **SSE 必须手动按 UTF-8 解码**：`llama-server` 返回 `Content-Type: text/event-stream` 且不带 charset，`requests` 的 `iter_lines(decode_unicode=True)` 会按 ISO-8859-1 解码导致中文全乱码——必须 `iter_lines()` 拿 bytes 后 `.decode('utf-8', errors='replace')`（已踩坑实测）。
+- **视觉接口自动降级**：默认带 640×360 JPEG（CDP `Page.captureScreenshot` 截取，避免 ffmpeg 再拉流增加 CPU 解码）。若接口报不支持图片，自动重试纯文本并记住 `_vision_unsupported`，保证纯文本 LLM 也能用。
+- **ASR 分工**：`asr.provider` 只决定给 AI 提供的"主播刚说到什么"上下文（`windows` 读 UIA 字幕 / `sherpa` 用 WASAPI 回环 + sherpa-onnx 流式 Zipformer + `modified_beam_search` 热词）。**编码复读不跟着切**——它仍固定读 Windows 字幕，避免改一个功能弄坏另一个。sherpa 实测 i5-4210U 上 int8 模型 RTF≈0.33（比 Windows 字幕抗负载、支持热词），但 Windows 字幕零部署，所以默认仍是 `windows`。
 - **暂停 = enabled=false，不是杀线程**：三个循环在 enabled=false 时轻量空转（2 秒轮询一次配置），面板随时能恢复；循环每轮重读 `CONFIG` 全局对象，所以面板保存后下个周期即生效，无需重启。新增功能时也要遵守：循环体内的参数一律从 CONFIG 现读，不要提到循环外缓存。
 - **控制面板只监听 127.0.0.1**：`ThreadingHTTPServer` 绑定本地回环，端口占用时自动顺延 10 个；`/api/state`、`/api/control`、`/api/config` 三个接口，POST 请求体上限 100KB。config 写入走临时文件 + `os.replace` 原子替换，避免读到半截 JSON。
 - **开关只动一个字段**：`set_switches` 深拷贝当前内存配置 → 只改目标 `enabled` → 校验 → 落盘，其他话术/间隔/开关原样保留；`{"all": false}` 只是批量入口。
@@ -166,6 +188,7 @@ python run_loop.py
 ## Resources
 
 - `scripts/run_loop.py` — 互动主循环 + 控制面板服务
+- `scripts/ai_interaction.py` — AI 互动模块（LLM 客户端、弹幕采集与触发节流、ASR 来源封装，被 run_loop.py 同目录引用）
 - `panel.html` — 控制面板页面（必须与 run_loop.py 同目录）
 - `scripts/cdp_client.py` — CDP 客户端库（线程安全）
 - `scripts/start.ps1` / `scripts/stop.ps1` — Windows 一键启动/停止

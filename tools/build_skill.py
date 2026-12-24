@@ -19,12 +19,14 @@ NAME = 'douyin-live-interact'
 # 根目录 -> 技能包内路径
 FILE_MAP = {
     'run_loop.py': 'scripts/run_loop.py',
+    'ai_interaction.py': 'scripts/ai_interaction.py',
     'cdp_client.py': 'scripts/cdp_client.py',
     'start.ps1': 'scripts/start.ps1',
     'stop.ps1': 'scripts/stop.ps1',
     'diag_welcome.py': 'scripts/diag_welcome.py',
     'config.example.json': 'scripts/config.example.json',
     'panel.html': 'panel.html',
+    'tools/download_sherpa_model.py': 'scripts/download_sherpa_model.py',
 }
 SKILL_FILES = ['skill/SKILL.md', 'skill/references/troubleshooting.md']
 # 注意：SkillHub 禁止上传二进制文件，图标不要打进包（icon.png 留在 docs/ 供商店界面单独上传）。

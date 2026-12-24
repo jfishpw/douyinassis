@@ -221,3 +221,56 @@ python C:/抖音/run_loop.py
 4. **字幕窗口被系统清空/重置**：文本变短时游标会重置到当前长度，重置前那半句会被跳过。偶发、不可控。
 
 **自查顺序**：先搜日志里有没有该编码的 `已发公屏` 或 `未发送：xxx`——前者是发出去了、后者是被闸门挡住；两行都没有，才是真的没识别出来。
+
+
+## 12. AI 互动与 sherpa 语音上下文
+
+### 12.1 开了开关没反应 / 不发弹幕
+
+按顺序看日志和检查：
+
+1. `ai_assistant` 配置：`ai_assistant.enabled` 是否为 true（在开关卡片区点开关）；`api_base` 是否填对（B 机填 `http://B机局域网IP:8080/v1`，不是填 `localhost`，本机才填 127.0.0.1）。
+2. **B 机服务没起或防火墙没放行**：先在 A 机命令行测试：
+   `curl http://<B机IP>:8080/v1/models`
+   - 不通：确认 B 机 llama-server 用 `--host 0.0.0.0` 启动、Windows 防火墙入站规则允许 A 机 IP 访问 8080（别把 8080 暴露到公网）。
+3. **日志 `[AI] 调用大模型失败: ...`**：
+   - `Connection refused / timeout` → 地址或网络问题
+   - `HTTP 400` 含 `image` → 脚本已自动改纯文本重试一次；若仍报 400，看是不是 `model` 名字与 llama-server 不一致，或 `max_tokens`/上下文超限
+   - `HTTP 401 / 403` → 云端 API 的 `api_key` 不对
+4. **日志显示 `模型判断无需回复（...）`**：不是故障——主播正在照稿念、弹幕没有提问词时，提示词让模型输出 `[NONE]`，程序故意不发，避免公屏刷屏。如果想让它更积极互动，在配置里调大 `idle_reply_seconds`（如 90，超过 90 秒没互动就补充一句）或在系统提示词里放宽。
+5. **没抓到弹幕正文**：日志有 `[AI] 弹幕采集异常` 时多半是页面还没就绪/掉线；若无异常但没抓到弹幕，说明直播页弹幕 DOM 结构与默认选择器不同，可用 `diag_welcome.py` 或 DevTools 查 `div.webcast-chatroom___bottom_message` 下的文本结构。
+
+### 12.2 AI 会不会跟促销/欢迎/点赞冲突
+
+- 发公屏共用同一把 `send_lock` 和同一个评论框输入函数，所以不会互相抢输入框。
+- AI 发过的文本会被加入"自身发言排除表"，AI 不会回复自己的公屏；开启开关时先取基线，也不会回复开启前就在公屏上的旧问题。
+- 若觉得公屏太吵：把 `reply_channel` 改成 `file`（只写 `reply.txt` + OBS 叠加页），或调大 `cooldown`、调小 `max_per_minute`。
+
+### 12.3 用 OBS 叠加卡片显示 AI 回复
+
+两种方式任选：
+
+- **推荐：OBS 浏览器源** → 新建"浏览器"源 → URL 填 `http://127.0.0.1:8765/overlay` → 宽 640、高 200（若面板端口被顺延不是 8765，按实际端口改）。默认透明背景、卡片停留 8 秒自动消失（可用 `?dur=10` 改停留秒数，`?bg=dark` 改深色底方便本地预览）。不依赖任何本地文件路径，不受中文路径编码影响。
+- 文本（GDI+）源：勾选"从文件读取"，选本程序目录下的 `reply.txt`（每次原子替换写入；若 OBS 提示编码问题，改用在脚本里输出带 BOM 的 txt 或改用上面的浏览器源方式）。
+
+### 12.4 语音上下文选 sherpa 后不生效 / 没识别到声音
+
+1. 依赖是否装在同一个 Python：`pip install sherpa-onnx pyaudiowpatch numpy`（启动窗口里 `Python:` 那行显示的解释器）。
+2. 模型文件是否齐：`asr.model_dir` 下要有 `encoder*.onnx`（自动优先选 int8，CPU 快）、`decoder*.onnx`、`joiner*.onnx`、`tokens.txt`。模型没下就用脚本：
+   `python scripts/download_sherpa_model.py models`（约 490MB，解压后约 490MB，代码自动选 int8 部分约 155MB）。
+3. **听不到声音 / 转写为空**：
+   - sherpa 采的是 **Windows 默认播放设备的系统声音回环（WASAPI loopback）**——直播页声音必须是**开启状态**（浏览器标签静音或音量很小会影响；系统扬声器静音一般仍能回环，但有些声卡驱动静音后无输出信号）。
+   - 如果用的是 UU 远程等虚拟音频设备，回环会采到虚拟声卡，确认默认输出设备选对了。
+   - 确认系统播放声音正常后，日志应有 `[ASR/sherpa] 回环采集已开始: ...`。
+4. **热词格式**：`asr.hotwords_file` 一行一个词，中文建议**字间加空格**（如 `星 期 三`、`手 工 挂 件`），识别方法自动切为 `modified_beam_search`。文件编码存 **UTF-8 无 BOM**。
+5. **CPU 占用**：i5-4210U 双核实测 `num_threads=2`、int8 模型 RTF≈0.33。若同时跑 OBS 导致卡顿，把 `num_threads` 调成 1，或者切回 `windows` 字幕（AI 上下文照样可用）。
+
+### 12.5 B 机部署 llama-server 要点
+
+- **必须成对加载 mmproj**（视觉投影文件），否则图片会被忽略、变成纯文本模型：
+  ```
+  llama-server.exe -m Qwen3-VL-8B-Instruct-Q4_K_M.gguf --mmproj mmproj-Qwen3-VL-8B-BF16.gguf -ngl 99 -c 8192 --cache-type-k q4_0 --cache-type-v q4_0 --flash-attn on --host 0.0.0.0 --port 8080
+  ```
+- AMD 卡选 `win-vulkan` 预编译包（免 ROCm）；16G 显存跑 8B Q4_K_M（约 7~9G 含 KV）够用；若显存紧张换 4B。
+- 压测时看任务管理器"专用 GPU 内存"，不要溢出到"共享 GPU 内存"（一旦溢出解码速度会从几十 tok/s 掉到个位数）。
+- 防火墙只放行 A 机内网 IP，**不要开放公网 8080**。
