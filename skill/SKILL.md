@@ -38,7 +38,7 @@ v1.6.0 关键设计（改代码前先看）：
 - Windows 本机 + Chrome 浏览器（**安装路径自动探测**：config 指定 → 注册表 App Paths → Program Files / Program Files (x86) / `%LOCALAPPDATA%` 用户级安装 → 仍找不到时回退 Edge；**浏览器版本不限**，新旧 Chrome 都能带调试端口，Edge 用 Edge 自己的默认配置目录）
 - Python 3.8+（建议 3.10+），安装依赖：`pip install requests websocket-client`
 - **解释器自动挑选**：脚本按「依赖是否装好」选 Python，候选顺序 `runtime.python_path` → PATH 的 `python`/`python3` → `py -3`；会跳过 Microsoft Store 的 `WindowsApps\python.exe` 别名占位符；全不合格时明确报错并给出 pip 命令
-- **编码复读额外依赖**：`pip install uiautomation`（内部依赖 comtypes），并且需要 **Windows 11 的实时辅助字幕**（设置 → 辅助功能 → 字幕，或 `Win+Ctrl+L`）。没装该依赖时其余功能不受影响，只会在日志里提示一次
+- **编码复读额外依赖（默认方案）**：`code_echo.source` 默认为 `windows` 时，需 `pip install uiautomation`（内部依赖 comtypes）并开启 **Windows 实时辅助字幕**（设置 → 辅助功能 → 字幕，或 `Win+Ctrl+L`）。若把 `code_echo.source` 切到 `sherpa`，则改用本地 sherpa 识别、无需开系统字幕窗；未装依赖时其余功能不受影响
 - Chrome 能以 `--remote-debugging-port=9222` 启动（脚本内已处理）
 - 抖音网页版已登录（用日常 Chrome 配置目录启动即可带上登录态）
 - 点赞依赖抖音 PC 网页默认快捷键 Z（直播间页面聚焦时生效）
@@ -155,6 +155,19 @@ python run_loop.py
 - 查看工作目录下 `loop.log`：应有 `配置加载完成`、`[面板] 控制面板已启动`、`评论框 ok 发送按钮 ok`、`就绪，启动 促销 + 欢迎 + 点赞 三个循环`、`[点赞] 第 1 轮`、`[欢迎]`、`[促销]` 等记录
 - 直播间页面能看到话术发出、新用户被 `@`、点赞数增长
 - **若一直是 `评论框 -- 发送按钮 --`**：看紧随其后的 `页面实况` 行，`text` 为「直播加载中」就是主播还没开播，放着等即可（脚本会自己刷页面，开播后自动就绪）
+
+## 语音转文字（ASR）与编码复读怎么切换、怎么确认生效
+
+- **AI 的语音上下文来源**：面板「语音与节奏」标签里 `asr.provider` 二选一：`windows`（默认，零新增部署，读系统实时辅助字幕）或 `sherpa`（本地 CPU 流式识别，采电脑扬声器输出的系统声音，支持热词，不依赖系统字幕窗口）。
+- **确认 sherpa 已正常启动（四步）**：
+  1. 装依赖 `pip install sherpa-onnx pyaudiowpatch numpy`（必须装在运行本脚本的那个 Python 里）。
+  2. 下载解压模型 `python scripts/download_sherpa_model.py models`，确认面板「sherpa 模型目录」（`asr.model_dir`）指向解压出的模型文件夹。
+  3. 面板把「转写方案」选为 `sherpa-onnx` 点「保存并生效」——**不需要打开「AI 互动」开关**，也不会往公屏发任何消息。
+  4. 几秒内面板「转写状态」显示 `sherpa 运行中（回环采集本机声音）`，「最近听到」框和日志区 `[ASR] 主播说:` 会随主播说话滚动。若显示启动失败原因，按提示补齐依赖或模型文件。
+- **sherpa 不出字第一检查项**：电脑扬声器是否正在播放声音、系统或浏览器标签是否被静音。sherpa 用 WASAPI 回环采集系统播放输出，**完全静音无信号时不会有任何转写**（面板状态仍显示运行中，这是正常的）。一旦恢复声音会自动接着识别。
+- **防叠字铁律**：模型目录里必须保留非量化的 `decoder*.onnx` 与 `joiner*.onnx`（文件名不带 `int8`）。程序自动选「int8 编码器 + FP32 解码器/连接器」，可根治叠字；删掉非 int8 的 decoder/joiner 会导致「珍珍珍珍」「五五」式重复。
+- **编码复读来源独立**：`code_echo.source` 默认 `windows`（沿用 Windows 字幕，最稳），可选 `sherpa`（免开系统字幕）或 `follow`（跟随 AI 转写来源）。担心识别幻听把单数字听成两位（5→55），可开 `code_echo.confirm_repeat`（同一编码 40 秒内先后新说两次才发）。
+- **AI 与编码复读发公屏不冲突**：两者发送共用 `send_lock` 串行打字；且 AI 主动让路——编码复读刚发出后 **5 秒内 AI 不插话**，程序任意自动消息发出后 **4 秒内 AI 不叠发**。
 
 ### Step 6：停止
 
