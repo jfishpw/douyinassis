@@ -54,13 +54,15 @@ DEFAULT_TRIGGER_KEYWORDS = [
 class LLMClient:
     """OpenAI 兼容的 HTTP 客户端（B 机 llama-server / 云端 OpenAI 兼容服务）。"""
 
-    def __init__(self, api_base, api_key='', model='qwen3-vl-8b', timeout=45, log_fn=print):
+    def __init__(self, api_base, api_key='', model='qwen3-vl-8b', timeout=45, log_fn=print, thinking_mode='off'):
         self.api_base = (api_base or '').strip().rstrip('/')
         self.api_key = (api_key or '').strip()
         self.model = model or 'qwen3-vl-8b'
         self.timeout = float(timeout or 45)
+        self.thinking_mode = thinking_mode or 'off'
         self.log = log_fn
         self._vision_unsupported = False
+        self.last_meta = {}
 
     def endpoint(self):
         """允许用户填 域名:8080、:8080/v1 或完整的 /v1/chat/completions，三种都能用。"""
@@ -77,8 +79,9 @@ class LLMClient:
             h['Authorization'] = 'Bearer ' + self.api_key
         return h
 
-    def chat_stream(self, messages, max_tokens=96, temperature=0.6):
-        """流式请求并拼成完整文本返回。返回 (文本, 首字延迟秒数)。"""
+    def chat_stream(self, messages, max_tokens=96, temperature=0.6, disable_thinking=False):
+        """流式请求并拼成完整正文返回 (文本, 首字延迟秒数)。
+        只收 delta.content（思考内容只计入 last_meta 不混入正文）；附带 finish_reason 供诊断空正文原因。"""
         payload = {
             'model': self.model,
             'messages': messages,
@@ -86,9 +89,16 @@ class LLMClient:
             'max_tokens': int(max_tokens),
             'temperature': float(temperature),
         }
+        if disable_thinking:
+            # 实测 OpenAI 兼容网关（含支持 thinking 参数的平台）用该字段可真正关闭推理；
+            # 不识别的本地 llama.cpp 会忽略未知 JSON 字段，无副作用。
+            payload['thinking'] = {'type': 'disabled'}
         t0 = time.time()
         ttft = None
         parts = []
+        reason_chars = 0
+        finish_reason = None
+        self.last_meta = {'thinking_disabled_param': bool(disable_thinking)}
         resp = requests.post(self.endpoint(), headers=self._headers(), json=payload,
                              stream=True, timeout=self.timeout)
         try:
@@ -103,6 +113,9 @@ class LLMClient:
                 line = raw_line.strip()
                 if line.startswith('data:'):
                     line = line[5:].strip()
+                elif not line.startswith('{'):
+                    # 忽略 SSE 的 id:/event:/: ping 等控制行
+                    continue
                 if not line or line == '[DONE]':
                     if line == '[DONE]':
                         break
@@ -111,11 +124,18 @@ class LLMClient:
                     obj = json.loads(line)
                 except Exception:
                     continue
+                if obj.get('error'):
+                    raise RuntimeError('流式响应错误: ' + str(obj.get('error'))[:200])
                 choices = obj.get('choices') or []
                 if not choices:
                     continue
-                delta = choices[0].get('delta') or {}
-                # 兼容 llama.cpp 返回 content 或 reasoning_content 字段差异：只取正文 content
+                ch = choices[0]
+                if ch.get('finish_reason'):
+                    finish_reason = ch['finish_reason']
+                delta = ch.get('delta') or {}
+                rc = delta.get('reasoning_content') or delta.get('reasoning')
+                if rc:
+                    reason_chars += len(rc)
                 content = delta.get('content')
                 if content:
                     if ttft is None:
@@ -123,10 +143,20 @@ class LLMClient:
                     parts.append(content)
         finally:
             resp.close()
-        return ''.join(parts).strip(), (ttft if ttft is not None else time.time() - t0)
+        full_text = ''.join(parts)
+        # 部分网关把思考以 <think> 标签内联在 content 里，剥掉标签避免当成弹幕发出去
+        if '<think>' in full_text.lower():
+            full_text = re.sub(r'<think>.*?</think>', '', full_text, flags=re.S | re.I)
+        text = full_text.strip()
+        self.last_meta.update({
+            'finish_reason': finish_reason, 'reasoning_chars': reason_chars,
+            'content_chars': len(text), 'elapsed': round(time.time() - t0, 2),
+        })
+        return text, (ttft if ttft is not None else time.time() - t0)
 
-    def reply(self, system_prompt, user_text, image_data_uri=None, max_tokens=96, temperature=0.6):
-        """发送一轮对话。若带图被服务端拒绝，自动降级为纯文本重试一次（兼容纯文本大模型）。"""
+    def reply(self, system_prompt, user_text, image_data_uri=None, max_tokens=96, temperature=0.6, thinking_mode=None):
+        """发送一轮对话：支持思考模式开关、视觉接口自动降级、以及思考耗尽配额空正文自动补救。"""
+        tmode = thinking_mode or self.thinking_mode or 'off'
         messages = [{'role': 'system', 'content': system_prompt}]
         if image_data_uri and not self._vision_unsupported:
             content = [
@@ -137,19 +167,43 @@ class LLMClient:
             content = user_text
         messages.append({'role': 'user', 'content': content})
 
+        mt = max(16, int(max_tokens or 96))
+
+        def _send(with_image, dis_think, max_tok):
+            if not with_image or self._vision_unsupported:
+                messages[-1]['content'] = user_text
+            else:
+                messages[-1]['content'] = [
+                    {'type': 'text', 'text': user_text},
+                    {'type': 'image_url', 'image_url': {'url': image_data_uri}},
+                ]
+            return self.chat_stream(messages, max_tokens=max_tok, temperature=temperature, disable_thinking=dis_think)
+
+        has_img = bool(image_data_uri and not self._vision_unsupported)
         try:
-            return self.chat_stream(messages, max_tokens=max_tokens, temperature=temperature)
+            text, ttft = _send(has_img, tmode == 'off', mt)
         except RuntimeError as e:
             msg = str(e)
-            has_image = isinstance(content, list)
             looks_like_vision_err = any(k in msg.lower() for k in
                                         ('image', 'vision', 'mmproj', 'multimodal', '不支持图片'))
-            if has_image and looks_like_vision_err and not self._vision_unsupported:
+            if has_img and looks_like_vision_err and not self._vision_unsupported:
                 self._vision_unsupported = True
                 self.log('[AI] 模型/接口不支持图片，已自动切换为纯文本对话')
-                messages[-1]['content'] = user_text
-                return self.chat_stream(messages, max_tokens=max_tokens, temperature=temperature)
-            raise
+                text, ttft = _send(False, tmode == 'off', mt)
+            else:
+                raise
+
+        # 空正文补救：若模型把 token 花在了思考上（或疑似思考截断），自动强制关闭思考重试一次；
+        # 若已是关思考仍因 length 截断为空，再用更大 token 配额重试一次。
+        if not text.strip() and self.last_meta.get('reasoning_chars', 0) > 0 and tmode != 'off':
+            self.log('[AI] 思考内容耗尽配额未输出正文，已自动改用「关闭思考」重试本轮')
+            text, ttft = _send(False, True, max(mt, 512))
+        elif not text.strip() and self.last_meta.get('finish_reason') == 'length':
+            bigger_mt = min(2048, max(mt * 4, 512))
+            if bigger_mt > mt:
+                self.log(f'[AI] 返回因 length 截断且无正文，自动提高生成配额到 {bigger_mt} 重试一次')
+                text, ttft = _send(False, tmode == 'off', bigger_mt)
+        return text, ttft
 
 
 # ---------------- 弹幕采集 ----------------
@@ -768,10 +822,11 @@ class AIOrchestrator:
             self.log(msg)
 
     def _get_llm(self, cfg):
-        sig = (cfg.get('api_base'), cfg.get('api_key'), cfg.get('model'), cfg.get('timeout'))
+        tmode = cfg.get('thinking_mode') or 'off'
+        sig = (cfg.get('api_base'), cfg.get('api_key'), cfg.get('model'), cfg.get('timeout'), tmode)
         if self.llm is None or self.llm_sig != sig:
             self.llm = LLMClient(cfg.get('api_base'), cfg.get('api_key'),
-                                 cfg.get('model'), cfg.get('timeout') or 45, self.log)
+                                 cfg.get('model'), cfg.get('timeout') or 45, self.log, thinking_mode=tmode)
             self.llm_sig = sig
         return self.llm
 
@@ -1190,8 +1245,9 @@ class AIOrchestrator:
         try:
             t0 = time.time()
             raw, ttft = self._get_llm(cfg).reply(sys_prompt, user_text, image_data_uri=image_uri,
-                                                max_tokens=int(cfg.get('max_tokens', 96) or 96),
-                                                temperature=temperature)
+                                                max_tokens=int(cfg.get('max_tokens', 256) or 256),
+                                                temperature=temperature,
+                                                thinking_mode=cfg.get('thinking_mode') or 'off')
             reply = clean_reply(raw, max_chars=max_chars)
             elapsed = time.time() - t0
         except Exception as e:
@@ -1202,8 +1258,14 @@ class AIOrchestrator:
             return False
 
         if not reply:
-            self.log(f'[AI] {reason}：模型判断无需接话（{elapsed:.1f}s）')
-            self._write_history(cfg, f'无需接话｜{reason}｜依据：{focus_brief}｜模型回 [NONE]（跳过）')
+            meta = self._get_llm(cfg).last_meta or {}
+            if not (raw or '').strip():
+                # 模型根本没吐出正文（如思考配额耗尽/网关截断），绝不能误报成“模型主动判断无需接话”
+                self.log(f'[AI] 模型未输出正文（finish_reason={meta.get("finish_reason")}，思考字数={meta.get("reasoning_chars")}，耗时{elapsed:.1f}s），本轮跳过（非主动放弃接话）')
+                self._write_history(cfg, f'空返回跳过｜{reason}｜依据：{focus_brief}｜模型未输出正文 finish_reason={meta.get("finish_reason")}（非[NONE]判断）')
+            else:
+                self.log(f'[AI] {reason}：模型明确回复无需接话（{elapsed:.1f}s）')
+                self._write_history(cfg, f'无需接话｜{reason}｜依据：{focus_brief}｜模型回 [NONE]（跳过）')
             return False
 
         if mode == 'streamer':

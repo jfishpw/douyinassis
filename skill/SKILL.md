@@ -2,7 +2,7 @@
 name: douyin-live-interact
 display_name: 抖音直播间自动互动
 display_name_en: Douyin Live Auto Interaction
-version: 1.6.0
+version: 1.6.1
 author: "jfishpw"
 category: content
 allowed-tools: Read, Write, Edit, Bash
@@ -72,6 +72,8 @@ v1.6.0 关键设计（改代码前先看）：
 | `ai_assistant.cooldown` | AI 发言冷却秒数（5~600，公屏建议 ≥20） | `20` |
 | `ai_assistant.max_per_minute` | 每分钟最多 AI 发言条数（1~10） | `2` |
 | `ai_assistant.max_chars` | 单条回复字数上限（10~100） | `40` |
+| `ai_assistant.thinking_mode` | 思考模式：`off`（默认关闭，下发 `thinking:{type:'disabled'}`，公屏快回复推荐）/ `on`（开启推理） | `off` |
+| `ai_assistant.max_tokens` | 单次最大生成 token 配额（16~4096；关思考建议 160~256） | `256` |
 | `ai_assistant.reply_at_user` | 回复观众提问时带 `@昵称` | `true` |
 | `ai_assistant.reply_viewers` | 是否回复其他观众的弹幕提问（怕答错默认关） | `false` |
 | `ai_assistant.talk_streamer` | 是否接主播的话、评论主播商品（AI 主功能） | `true` |
@@ -207,6 +209,7 @@ python run_loop.py
 - **换电脑可移植性**（2026-11-11 加固）：启动脚本不再写死浏览器路径与配置目录——依次尝试 `browser.chrome_path` → 注册表 `App Paths\chrome.exe`（HKLM/HKCU）→ 三个常见安装位置 → Edge 兜底；`user_data_dir` 留空时用 `%LOCALAPPDATA%\Google\Chrome\User Data` 拼出默认路径并**显式传 `--user-data-dir`**——**Chrome M136+ 不传该参数会静默忽略 `--remote-debugging-port`**，表现为"浏览器起来了但 9222 连不上"（2026-11-16 实测：不传 11 秒超时，传默认目录 1 秒就绪）。判断"浏览器是否已运行"用 `ExecutablePath` 全等比较，不受同名进程干扰。ps1 保存为 **UTF-8 with BOM**，避免 PowerShell 5.1 在非中文区域按 ANSI 解析导致中文乱码。**选 Python 必须验依赖**：只按命令名去找解释器会踩空——PATH 里可能是个没装 `requests` 的干净 python，启动后主程序秒退，表现为"双击没反应、面板打不开"（2026-11-16 实测）。正确做法是对候选逐个跑 `import requests, websocket` 验通再启动。
 - **AI 互动独立成模块（`ai_interaction.py`）且默认关闭**：只在 `run_loop.py` 里加 `FEATURES` 一项、`DEFAULT_CONFIG` 两节、一个包装线程和配置校验，原四个循环与面板逻辑不变。发公屏必须走 `thread_safe_send`（复用 `send_lock` 和 `send_comment`，不自己另写评论框操作）。
 - **AI 防自循环与防翻旧账**：AI 用本账号发的弹幕会出现在公屏里，必须过滤掉本模块刚发过的文本（`exclude_texts` 精确+子串匹配），否则 AI 会回复自己无限循环；开启开关的第一轮只建弹幕基线，不回复开启前已存在的旧弹幕。
+- **思考型模型必须支持关闭思考（v1.6.1 修复）**：部分公共网关模型（如推理型 flash 模型）默认开启思考，思考内容走 `reasoning_content` 字段且大量消耗 `max_tokens`，会出现 `finish_reason='length'` 但正文 `content` 为空的情况——绝不能把空字符串误当成模型回 `[NONE]`。处理规则：① `chat_stream` 只收 `content`，思考字数记入 `last_meta.reasoning_chars` 供诊断（顺带剥掉内联 `<think>...</think>` 标签，忽略 SSE 的 `: ping`/`id:`/`event:` 控制行并检查 `obj.error`）；② `thinking_mode='off'` 时在 payload 传 `thinking: {'type': 'disabled'}`（不识别的 llama.cpp 会忽略该字段）；③ `reply()` 检测到思考耗尽空正文自动强制关思考重试一次，纯 length 截断空正文自动放大配额重试一次；④ `_do_one_round` 严格区分 `raw` 为空（记「非[NONE]判断」）与模型明确回 `[NONE]`。`test_ai_connection` 同样传 `thinking_mode` 且空正文直接判失败。
 - **SSE 必须手动按 UTF-8 解码**：`llama-server` 返回 `Content-Type: text/event-stream` 且不带 charset，`requests` 的 `iter_lines(decode_unicode=True)` 会按 ISO-8859-1 解码导致中文全乱码——必须 `iter_lines()` 拿 bytes 后 `.decode('utf-8', errors='replace')`（已踩坑实测）。
 - **视觉接口自动降级**：默认带 640×360 JPEG（CDP `Page.captureScreenshot` 截取，避免 ffmpeg 再拉流增加 CPU 解码）。若接口报不支持图片，自动重试纯文本并记住 `_vision_unsupported`，保证纯文本 LLM 也能用。
 - **ASR 与编码复读分工**：`asr.provider` 决定 AI 的语音上下文来源（`windows` 读 UIA 字幕 / `sherpa` 用 WASAPI 回环 + 流式 Zipformer）。编码复读默认由独立的 `code_echo.source=windows` 固定读 Windows 字幕；只有用户把 `code_echo.source` 设为 `sherpa` 或 `follow` 时才会走 sherpa（与 AI 共用同一份引擎或单独辅助引擎，不重复开两份除非来源确实不同）。sherpa 运行时**强制优先选 FP32 非量化的 decoder/joiner**（防 int8 解码器叠字）配 int8 encoder，关闭 sherpa 时只置停止标志让采集线程自己关 PortAudio 流，避免跨线程 stop_stream 卡死退出。

@@ -107,7 +107,8 @@ DEFAULT_CONFIG = {
         "api_key": "",            # 本地 llama-server 一般留空；云端 API 填 key
         "model": "qwen3-vl-8b",
         "timeout": 45,
-        "max_tokens": 96,
+        "max_tokens": 256,        # 单次生成 token 配额（关思考时 256 足够，思考模型需要更大）
+        "thinking_mode": "off",   # 思考模式：off（默认关闭，回复快且不被思考耗尽配额）/ on（开启推理）
         "cooldown": 20,           # 两条 AI 回复的最小间隔（秒）
         "max_per_minute": 2,      # 每分钟最多 AI 发言条数（公屏防刷屏）
         "max_chars": 40,          # 单条回复目标字数上限
@@ -369,10 +370,13 @@ def validate_config(cfg):
         errs.append('启用 AI 互动时，大模型 API 地址必须以 http:// 或 https:// 开头（如 http://B机IP:8080/v1）')
     if base and not base.startswith(('http://', 'https://')):
         errs.append('大模型 API 地址必须以 http:// 或 https:// 开头')
+    if str(ai.get('thinking_mode', 'off')) not in ('off', 'on'):
+        errs.append('AI 思考模式只能是 off（关闭）或 on（开启）')
     for key, lo, hi, name in (('cooldown', 5, 600, 'AI 冷却时间'),
                               ('max_per_minute', 1, 10, 'AI 每分钟上限'),
                               ('max_chars', 10, 100, 'AI 单条字数'),
                               ('streamer_interval', 10, 600, '主播互动间隔'),
+                              ('max_tokens', 16, 4096, 'AI 最大生成 Token'),
                               ('timeout', 5, 300, 'AI 请求超时')):
         try:
             v = float(ai.get(key, DEFAULT_CONFIG['ai_assistant'][key]))
@@ -490,34 +494,45 @@ def test_ai_connection(payload):
         return {'ok': False, 'error': '请先填写大模型 API 地址'}
     if not api_base.startswith(('http://', 'https://')):
         api_base = 'http://' + api_base
+    tmode = str((payload or {}).get('thinking_mode') or 'off')
+    if tmode not in ('off', 'on'):
+        tmode = 'off'
     try:
-        timeout = float((payload or {}).get('timeout') or 30)
+        timeout = float((payload or {}).get('timeout') or (60 if tmode == 'on' else 30))
     except Exception:
         timeout = 30.0
-    timeout = max(5.0, min(30.0, timeout))
+    timeout = max(10.0, min(90.0, timeout))
     try:
         import ai_interaction
     except Exception as e:
         return {'ok': False, 'error': f'ai_interaction.py 加载失败: {brief_error(e)}'}
+    cnotes = []
     client = ai_interaction.LLMClient(
         api_base=api_base,
         api_key=str((payload or {}).get('api_key') or ''),
         model=str((payload or {}).get('model') or '').strip() or 'qwen3-vl-8b',
         timeout=timeout,
-        log_fn=lambda _m: None,
+        log_fn=lambda m: cnotes.append(str(m)),
+        thinking_mode=tmode,
     )
     endpoint = client.endpoint()
     t0 = time.time()
     try:
-        text, ttft = client.chat_stream(
-            [{'role': 'user', 'content': '这是连通性测试，请只回复两个字：正常'}],
-            max_tokens=48, temperature=0.0,
+        text, ttft = client.reply(
+            '你是测试助手。用户要求只回复两个字时，请直接只回复正文两个字，不要解释。',
+            '请只回复两个字：正常',
+            image_data_uri=None, max_tokens=256, temperature=0.0, thinking_mode=tmode,
         )
         elapsed = round(time.time() - t0, 2)
-        res = {'ok': True, 'endpoint': endpoint, 'reply': (text or '')[:100],
-               'ttft': round(float(ttft or 0), 2), 'elapsed': elapsed}
+        meta = client.last_meta or {}
         if not (text or '').strip():
-            res['warn'] = '服务端连通且有响应，但没有返回正文 content（思考型模型可能把 token 用在 reasoning 上了）'
+            return {'ok': False, 'endpoint': endpoint,
+                    'error': '接口有响应，但模型没有输出正文（若开启了思考模式，配额可能被思考耗尽）',
+                    'detail': f'finish_reason={meta.get("finish_reason")}，思考字数={meta.get("reasoning_chars")}，耗时{elapsed}s'}
+        res = {'ok': True, 'endpoint': endpoint, 'reply': (text or '')[:100],
+               'ttft': round(float(ttft or 0), 2), 'elapsed': elapsed, 'thinking_mode': tmode}
+        if cnotes:
+            res['note'] = '；'.join(cnotes[-2:])
         return res
     except Exception as e:
         msg = str(e or '')

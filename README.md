@@ -125,6 +125,7 @@ copy config.example.json config.json
    - 大模型 API 地址：`http://<B机IP>:8080/v1`；API Key 在密码框中填写（本地 llama-server 可留空）
    - 互动方式：默认「接主播的话 / 评论商品」（`talk_streamer=true`，按 `streamer_interval` 秒数 ±15% 触发，不带 @）；**「允许回复观众提问」（`reply_viewers`）是独立开关、默认关闭**，怕答错就保持关闭
    - 反馈通道：`chat` 发公屏（用本账号发弹幕）/ `file` 只写 `reply.txt` 与 OBS 卡片（不发公屏，适合先测试）/ `both`
+   - 思考模式与生成配额：「思考模式（thinking）」默认 `off`（关闭思考，`thinking` 参数下发 `{"type":"disabled"}`），公屏几秒直接出正文；**不要把思考模式开到直播高频互动里**（推理过程耗时几十秒且容易把 token 配额吃光、正文为空）。`max_tokens` 关思考建议 160~256
    - 提示词自定义：「AI 提示词」卡片里可直接编辑主播互动 / 回复观众两套提示词，点「恢复默认」一键还原
    - 冷却（默认 20 秒）、每分钟上限（默认 2 条）与频率上限对所有 AI 发言同时生效，公屏建议保持保守频率
 
@@ -179,6 +180,7 @@ tools/download_sherpa_model.py   下载并解压 sherpa-onnx 流式模型
 - **提示找不到 Chrome，或自动探测到的不是你常用那个**：按自己电脑的实际安装路径填 `browser.chrome_path`（`chrome://version` 里能查到），这是最容易因为「每台机器装的位置不一样」而出错的地方。
 - **点赞没反应**：抖音网页版必须「按住」Z 才连续点赞，单击无效；脚本已处理播放器激活与按键参数。
 - **编码复读不工作**：先确认实时辅助字幕已开启且在滚动，详见 troubleshooting 第 9 节。
+- **用了公共 API / 思考型大模型，AI 一直显示「无需接话」或不发言**：多半是模型开了思考模式，token 配额全被 `reasoning_content`（内部推理）吃掉、正文 `content` 为 0（`finish_reason=length`）。请把面板「AI 互动」里的「思考模式」设为 **关闭（off）**、`max_tokens` 设 256 后保存即可（v1.6.1 起默认就是关闭，且程序内置了思考耗尽自动关思考重试机制；日志与 `ai_history.log` 也会区分「模型明确回 [NONE]」和「空返回」）。
 
 更多排障见 [`skill/references/troubleshooting.md`](skill/references/troubleshooting.md)。
 

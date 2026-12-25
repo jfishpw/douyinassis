@@ -316,6 +316,17 @@
           <input type="number" id="f_ai_max_chars" min="10" max="100" step="1">
         </div>
         <div class="field">
+          <label>思考模式（thinking）— 公屏快回复强烈建议关闭</label>
+          <select id="f_ai_thinking">
+            <option value="off">关闭思考（推荐，几秒直接出回复）</option>
+            <option value="on">开启思考（推理很慢，易耗尽配额导致正文为空）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>最大生成 Token 数 max_tokens（16~4096）</label>
+          <input type="number" id="f_ai_max_tokens" min="16" max="4096" step="16">
+        </div>
+        <div class="field">
           <label>是否带画面截图（接口不支持图片会自动改纯文本）</label>
           <label class="chk"><input type="checkbox" id="f_ai_vision"> 携带画面截图给模型</label>
         </div>
@@ -547,6 +558,8 @@ function fillForm(cfg){
   $('f_ai_cooldown').value = cfg.ai_assistant?.cooldown ?? 20;
   $('f_ai_per_min').value = cfg.ai_assistant?.max_per_minute ?? 2;
   $('f_ai_max_chars').value = cfg.ai_assistant?.max_chars ?? 40;
+  $('f_ai_thinking').value = cfg.ai_assistant?.thinking_mode || 'off';
+  $('f_ai_max_tokens').value = cfg.ai_assistant?.max_tokens ?? 256;
   $('f_ai_vision').checked = cfg.ai_assistant?.use_vision ?? true;
   $('f_ai_product').value = cfg.ai_assistant?.product_info || '';
   $('f_ai_api_key').type = 'password';
@@ -649,7 +662,8 @@ function collect(){
       api_key: $('f_ai_api_key').value.trim(),
       model: $('f_ai_model').value.trim() || 'qwen3-vl-8b',
       timeout: cur.ai_assistant?.timeout ?? 45,
-      max_tokens: cur.ai_assistant?.max_tokens ?? 96,
+      max_tokens: Number($('f_ai_max_tokens').value),
+      thinking_mode: $('f_ai_thinking').value,
       cooldown: Number($('f_ai_cooldown').value),
       max_per_minute: Number($('f_ai_per_min').value),
       max_chars: Number($('f_ai_max_chars').value),
@@ -728,12 +742,14 @@ $('btnTestAi').onclick = async () => {
       api_base: $('f_ai_api_base').value.trim(),
       api_key: $('f_ai_api_key').value.trim(),
       model: $('f_ai_model').value.trim(),
-      timeout: latest?.config?.ai_assistant?.timeout || 30
+      timeout: latest?.config?.ai_assistant?.timeout || 30,
+      thinking_mode: $('f_ai_thinking').value
     });
     if (data.ok) {
       msg.className = 'msg ok';
       msg.textContent = (data.warn ? ('已连通，但注意：' + data.warn) : '连接成功！') +
-        ` 实测地址 ${data.endpoint}，模型回复「${data.reply || '（空）'}」（首字 ${data.ttft}s，共 ${data.elapsed}s）`;
+        ` 实测地址 ${data.endpoint}，模型回复「${data.reply || '（空）'}」（首字 ${data.ttft}s，共 ${data.elapsed}s）` +
+        (data.note ? ('　提示：' + data.note) : '');
     } else {
       msg.className = 'msg err';
       msg.textContent = `测试失败：${data.error || '未知错误'}　实测地址：${data.endpoint || ''}　详情：${data.detail || '-'}`;
