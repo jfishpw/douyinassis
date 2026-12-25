@@ -44,7 +44,7 @@
   .field{display:flex;flex-direction:column;gap:6px}
   .field label{font-size:12px;color:var(--muted)}
   .field label b{color:var(--text);font-weight:600}
-  input[type=text],input[type=number],select,textarea{
+  input[type=text],input[type=number],input[type=password],select,textarea{
     width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:9px;
     font:inherit;background:#fff;color:var(--text);outline:none;transition:.15s}
   input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -78,11 +78,26 @@
   .note{background:#f7f9fc;border:1px solid var(--line);border-radius:10px;padding:10px 12px;
         font-size:12px;line-height:1.7;color:var(--muted)}
   .note b{color:var(--text);font-weight:600}
+
+  /* 分类标签页与固定保存栏 */
+  body{padding-bottom:88px}
+  .tabbar{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 16px;position:sticky;top:0;z-index:20;background:var(--bg);padding:8px 0;border-bottom:1px solid var(--line)}
+  .tabbtn{border-radius:999px;padding:7px 16px;font-size:13px;color:var(--muted);background:#fff;font-weight:500}
+  .tabbtn.active{background:var(--accent);border-color:var(--accent);color:#fff}
+  .tabpane{display:none}
+  .tabpane.active{display:block}
+  .savebar{position:fixed;left:0;right:0;bottom:0;background:rgba(255,255,255,.97);border-top:1px solid var(--line);box-shadow:0 -4px 16px rgba(0,0,0,.06);z-index:30;padding:10px 18px}
+  .savebar-inner{max-width:960px;margin:0 auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .key-row{display:flex;gap:8px}
+  .key-row input{flex:1}
+  .key-row button{white-space:nowrap;padding:8px 14px;font-size:12px}
+  .prompt-btn-row{display:flex;align-items:center;gap:10px;margin-top:6px;flex-wrap:wrap}
+  .prompt-btn-row button{padding:5px 12px;font-size:12px}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header>
+<header>
     <h1>抖音直播间自动互动 <span>控制面板</span></h1>
     <div class="badges">
       <span class="badge"><span id="dotRun" class="dot"></span><b id="txtRun">连接中…</b></span>
@@ -91,7 +106,16 @@
     </div>
   </header>
 
-  <div class="card">
+  <div class="tabbar" id="tabBar">
+    <button type="button" class="tabbtn active" data-tab="overview">总览与开关</button>
+    <button type="button" class="tabbtn" data-tab="basic">基础与话术</button>
+    <button type="button" class="tabbtn" data-tab="code">编码复读</button>
+    <button type="button" class="tabbtn" data-tab="ai">AI 互动</button>
+    <button type="button" class="tabbtn" data-tab="asr">语音与节奏</button>
+  </div>
+
+  <div class="tabpane active" id="tab-overview">
+    <div class="card">
     <h2>功能开关</h2>
     <p class="hint">点一下立即生效（1~3 秒内），不需要重启。状态会写入 config.json。</p>
     <div class="toggles" id="toggles"></div>
@@ -101,8 +125,7 @@
       <span class="msg" id="msgCtrl"></span>
     </div>
   </div>
-
-  <div class="card">
+    <div class="card">
     <h2>运行状态</h2>
     <p class="hint" id="hintErr"></p>
     <div class="stats">
@@ -117,21 +140,28 @@
       <div class="stat"><div class="k">最近欢迎</div><div class="v" style="font-size:15px" id="stLastWelcome">-</div></div>
     </div>
   </div>
+    <div class="card">
+    <h2>实时日志</h2>
+    <p class="hint">最近 30 条（每 2 秒刷新）</p>
+    <pre class="log" id="logBox">加载中…</pre>
+  </div>
+  </div>
 
-  <div class="card">
-    <h2>详细设置</h2>
-    <p class="hint">改完点「保存并生效」，正在运行的循环下个周期就会用新设置。</p>
-    <form id="form" onsubmit="return false">
-      <div class="grid">
+  <form id="form" onsubmit="return false">
+    <div class="tabpane" id="tab-basic">
+      <div class="card">
+      <h2>直播间地址</h2>
+      <p class="hint">换直播间后需等下次重连自动生效（一般几十秒内）</p>
+<div class="grid">
         <div class="field" style="grid-column:1/-1">
           <label><b>直播间地址</b>（换直播间后需等下次重连生效）</label>
           <input type="text" id="f_live_url" placeholder="https://live.douyin.com/xxxx">
         </div>
       </div>
-
-      <div class="sep"></div>
-      <h2 style="margin-bottom:12px">促销话术</h2>
-      <div class="grid">
+    </div>
+      <div class="card">
+      <h2>促销话术</h2>
+<div class="grid">
         <div class="field" style="grid-column:1/-1">
           <label>话术内容（<b>每行一条</b>，按下面的发送方式轮流/随机发出；单行不超过 200 字，空行自动忽略）</label>
           <textarea id="f_promo_message" rows="6" placeholder="第一句：欢迎光临，喜欢的朋友点点关注&#10;第二句：今天上新几款，有想了解的可以直接问&#10;第三句：想要的扣对应款式编号"></textarea>
@@ -148,10 +178,10 @@
           <input type="number" id="f_promo_interval" min="10" max="3600" step="1">
         </div>
       </div>
-
-      <div class="sep"></div>
-      <h2 style="margin-bottom:12px">欢迎新用户</h2>
-      <div class="grid">
+    </div>
+      <div class="card">
+      <h2>欢迎新用户</h2>
+<div class="grid">
         <div class="field" style="grid-column:1/-1">
           <label>欢迎文案（自动在前面加 @用户名；仅支持单行）</label>
           <input type="text" id="f_welcome_message" placeholder="欢迎光临">
@@ -169,10 +199,10 @@
           <input type="number" id="f_welcome_history" min="20" max="500" step="10">
         </div>
       </div>
-
-      <div class="sep"></div>
-      <h2 style="margin-bottom:12px">点赞</h2>
-      <div class="grid">
+    </div>
+      <div class="card">
+      <h2>点赞</h2>
+<div class="grid">
         <div class="field">
           <label>每轮间隔（秒）<span class="lim" id="lim_like">｜允许 1~300 秒，最快 1 秒</span></label>
           <input type="number" id="f_like_interval" min="1" max="300" step="0.5">
@@ -186,10 +216,20 @@
           <input type="text" id="f_like_key" maxlength="1">
         </div>
       </div>
-
-      <div class="sep"></div>
-      <h2 style="margin-bottom:12px">编码复读（读字幕 → 发公屏）</h2>
-      <div class="grid">
+    </div>
+    </div>
+    <div class="tabpane" id="tab-code">
+      <div class="card">
+      <h2>编码复读（读转写/字幕 → 发公屏）</h2>
+<div class="grid">
+        <div class="field" style="grid-column:1/-1">
+          <label>编码复读字幕来源（和 AI 的转写来源可以不同，怕叠字影响编码就选 Windows）</label>
+          <select id="f_code_source">
+            <option value="windows">Windows 实时字幕（默认，编码识别最稳）</option>
+            <option value="sherpa">sherpa-onnx 流式识别（不需要开 Windows 字幕）</option>
+            <option value="follow">跟随下方「语音转写来源」（与 AI 用同一个）</option>
+          </select>
+        </div>
         <div class="field" style="grid-column:1/-1">
           <label>复读话术（必须含 <b>{code}</b> 占位符，会被替换成识别到的编码）</label>
           <input type="text" id="f_code_template" placeholder="编码 {code}">
@@ -206,29 +246,54 @@
           <label>同一编码最多发几次（1~20）</label>
           <input type="number" id="f_code_per_code" min="1" max="20" step="1">
         </div>
+        <div class="field" style="grid-column:1/-1">
+          <label>防幻听确认（怕报错编码就打开）</label>
+          <label class="chk"><input type="checkbox" id="f_code_confirm"> 同一编码需先后听到两次才发公屏（40 秒内；开启后主播只报一遍可能不发）</label>
+        </div>
       </div>
       <div class="note" style="margin-top:14px">
-        <b>数据来源</b>：Windows 11 的<b>实时辅助字幕</b>（设置 → 辅助功能 → 字幕，或 <b>Win+Ctrl+L</b>）。
-        必须先打开它并确认字幕在滚动，本功能才有输入；没开时日志会提示"没找到字幕窗口"。<br>
+        <b>数据来源</b>：由上方独立的「编码复读字幕来源」决定（默认 Windows 实时字幕，与 AI 用什么转写互不影响；选 sherpa 时无需开 Windows 字幕，也不用开启 AI）。切换来源会自动重设基线，不补发旧编码。<br>
         <b>识别规则</b>：只在"编码/款号/编号/货号/链接/小黄车"附近取 2~6 位数字，
         并自动把中文读法转成数字（幺零六 → 106）；价格类数字（16.9 米、9.9 元）会主动跳过。<br>
         <b>防刷屏</b>：同一编码受冷却与次数上限约束，且每分钟总量封顶，三条同时生效。
       </div>
-
-      <div class="sep"></div>
-      <h2 style="margin-bottom:12px">AI 互动（大模型回复弹幕）</h2>
-      <div class="grid">
+    </div>
+    </div>
+    <div class="tabpane" id="tab-ai">
+      <div class="card">
+      <h2>AI 参数设置</h2>
+      <p class="hint">开关在「总览与开关」标签页里；这里配置模型接口与互动方式。</p>
+<div class="grid">
         <div class="field">
           <label>大模型 API 地址（B 机 llama-server 填 http://B机IP:8080/v1）</label>
           <input type="text" id="f_ai_api_base" placeholder="http://192.168.1.100:8080/v1">
         </div>
         <div class="field">
-          <label>API Key（本地 llama-server 可留空）</label>
-          <input type="text" id="f_ai_api_key" placeholder="留空即可">
+          <label>API Key（按密码隐藏显示，本地 llama-server 可留空）</label>
+          <div class="key-row">
+            <input type="password" id="f_ai_api_key" placeholder="留空即可" autocomplete="new-password">
+            <button type="button" class="ghost" id="btnToggleKey" title="临时显示明文核对">显示</button>
+          </div>
         </div>
         <div class="field">
           <label>模型名称</label>
           <input type="text" id="f_ai_model" placeholder="qwen3-vl-8b">
+        </div>
+        <div class="field">
+          <label>主互动方式：接主播的话 / 评论商品</label>
+          <label class="chk"><input type="checkbox" id="f_ai_talk_streamer"> 回应主播刚说的话、点评商品（推荐开）</label>
+        </div>
+        <div class="field">
+          <label>回复其他观众的弹幕提问</label>
+          <label class="chk"><input type="checkbox" id="f_ai_reply_viewers"> 允许回复观众提问（怕答错就保持关闭）</label>
+        </div>
+        <div class="field">
+          <label>主播互动间隔（秒，10~600，±15% 随机）</label>
+          <input type="number" id="f_ai_streamer_int" min="10" max="600" step="5">
+        </div>
+        <div class="field">
+          <label>我的账号昵称（过滤自己发的弹幕）</label>
+          <input type="text" id="f_ai_my_nick" placeholder="留空自动识别当前登录昵称">
         </div>
         <div class="field">
           <label>反馈通道</label>
@@ -259,14 +324,52 @@
           <input type="text" id="f_ai_product" placeholder="例：手工编织挂件，紫色/粉色，16.9 元包邮，3 号链接">
         </div>
       </div>
+      <div style="margin-top:12px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:12px;color:var(--muted);word-break:break-all">
+        <div>本账号昵称：<span id="stMyNick" style="color:var(--text)">-</span>（公屏里该昵称发的弹幕 AI 一律忽略）　|　AI 最近读到的其他观众弹幕：<span id="stLastDanmu" style="color:var(--text)">-</span></div>
+        <div style="margin-top:4px">reply.txt：<span id="stReplyPath">-</span>（每次覆盖写最新一条，供 OBS 用）</div>
+        <div style="margin-top:4px">历史记录日志：<span id="stAiHistoryPath">-</span>（每次接话/回观众/无需接话都会带时间追加记录，可整场回查）</div>
+      </div>
+      <div style="margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <button type="button" class="ghost" id="btnTestAi">测试 API 连接</button>
+        <span id="msgTestAi" class="msg">按上方当前填写的地址 / Key / 模型名测试，不用先点保存，也不会往公屏发消息</span>
+      </div>
       <div class="note" style="margin-top:14px">
         <b>B 机模型服务（llama-server）</b>：模型必须成对加载主模型 gguf + <b>mmproj</b> 视觉投影文件（漏了 mmproj 就退化成纯文本）。启动示例：<code>llama-server.exe -m Qwen3-VL-8B.gguf --mmproj mmproj.gguf -ngl 99 -c 8192 --host 0.0.0.0 --port 8080</code>。Windows 防火墙只放行本机 IP 访问 8080。<br>
         <b>OBS 叠加（可选）</b>：浏览器源填 <code>http://127.0.0.1:8765/overlay</code>（透明气泡卡，自动弹出/消失）；或文本（GDI+）源勾选"从文件读取"选同目录的 <code>reply.txt</code>。
       </div>
-
-      <div class="sep"></div>
-      <h2 style="margin-bottom:12px">语音转写来源（AI 上下文用，编码复读始终用 Windows 字幕）</h2>
-      <div class="grid">
+    </div>
+      <div class="card">
+      <h2>AI 提示词（每次随图片、弹幕、语音转写一起发给大模型）</h2>
+      <div class="note" style="margin-bottom:14px">
+        <b>每次发给大模型的完整内容 = ① System 提示词 + ② 自动拼装的文字上下文 + ③ 直播截图（可选）</b><br>
+        · <b>① System 提示词</b>：就是下面框里可自定义的文本（约束角色、话术风格与字数）。<br>
+        · <b>② 自动拼装的文字</b>：接主播话模式会发「主播刚才说的语音转写」+「你最近发过的弹幕（防重复）」+「其他观众弹幕（只参考）」+「商品背景」+ 字数要求；开启回复观众提问时，则会发提问观众的昵称和原问题等。这些内容每次自动生成，不用你手填。<br>
+        · <b>③ 图片</b>：勾选上方「携带画面截图给模型」时，附上当前直播画面的 JPEG 截图。<br>
+        · 提示词里的 <code>{max_chars}</code> 会自动替换成上方「单条回复字数上限」；<b>框内留空也会使用内置默认提示词</b>。
+      </div>
+      <div class="grid" style="grid-template-columns:1fr">
+        <div class="field">
+          <label>主播互动提示词（接主播的话 / 评论商品时使用）</label>
+          <textarea id="f_ai_streamer_prompt" rows="9"></textarea>
+          <div class="prompt-btn-row">
+            <button type="button" class="ghost" id="btnResetStreamerPrompt">恢复默认主播提示词</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>回复观众提示词（仅在勾选「允许回复观众提问」时才会用到）</label>
+          <textarea id="f_ai_prompt" rows="6"></textarea>
+          <div class="prompt-btn-row">
+            <button type="button" class="ghost" id="btnResetViewerPrompt">恢复默认观众提示词</button>
+            <span id="msgPrompt" class="msg"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    </div>
+    <div class="tabpane" id="tab-asr">
+      <div class="card">
+      <h2>语音转写来源（供 AI 互动与编码复读使用）</h2>
+<div class="grid">
         <div class="field">
           <label>转写方案</label>
           <select id="f_asr_provider">
@@ -283,13 +386,18 @@
           <input type="text" id="f_asr_model_dir" placeholder="models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20">
         </div>
       </div>
-      <div class="note" style="margin-top:14px">
-        <b>sherpa-onnx 与 Windows 字幕怎么选</b>：sherpa 直接识别<b>本机扬声器播放的声音</b>（WASAPI 回环），CPU 流式运行、支持热词（品牌/商品词），不依赖网页字幕层；需要模型文件与依赖 <code>pip install sherpa-onnx pyaudiowpatch numpy</code>。Windows 字幕零部署，但系统负载高时可能丢字、把商品名听错。<b>本开关只影响给 AI 提供的"主播正在说什么"上下文；现有「编码复读」仍按原方式读字幕，不受影响。</b>
+      <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg)">
+        <div style="font-size:13px"><b>转写状态：</b><span id="stAsrStatus">未启动</span></div>
+        <div style="font-size:13px;margin-top:4px;word-break:break-all"><b>最近听到：</b><span id="stAsrText">-</span></div>
       </div>
-
-      <div class="sep"></div>
-      <h2 style="margin-bottom:12px">节奏随机化与频率限制</h2>
-      <div class="grid">
+      <div class="note" style="margin-top:14px">
+        <b>怎么确认 sherpa 已启动</b>：把上方「转写方案」切到 <code>sherpa-onnx</code>，点底部「保存并生效」即可——<b>不需要打开「AI 互动」开关</b>，也不会往直播间公屏发任何消息。几秒后上方状态框显示「sherpa 运行中」、下方「最近听到」和本页底部日志区会滚动出识别到的文字。<b>注意保持电脑音量不要静音</b>（sherpa 采集的是扬声器/耳机输出声音）。<br>
+        <b>sherpa-onnx 与 Windows 字幕怎么选</b>：sherpa 直接识别<b>本机扬声器播放的声音</b>（WASAPI 回环），CPU 流式运行、支持热词（品牌/商品词），不依赖网页字幕层；需要模型文件与依赖 <code>pip install sherpa-onnx pyaudiowpatch numpy</code>。Windows 字幕零部署，但系统负载高时可能丢字、把商品名听错。<b>「编码复读」开关打开时会直接读取这里的转写结果</b>（选了 sherpa 就用 sherpa，选了 Windows 就用字幕），共用同一份识别、不重复占用 CPU。
+      </div>
+    </div>
+      <div class="card">
+      <h2>节奏随机化与频率限制</h2>
+<div class="grid">
         <div class="field">
           <label>间隔随机化</label>
           <label class="chk"><input type="checkbox" id="f_jitter_enabled"> 启用（推荐，更像人工节奏）</label>
@@ -306,32 +414,29 @@
         即"再快也快不过这个值"。各字段的最小值见上方每个输入框的说明。<br>
         点赞的<b>按住时长</b>不是间隔，不参与随机化（它决定单轮点赞的持续时间）。
       </div>
-
-      <div class="sep"></div>
-      <h2 style="margin-bottom:12px">控制面板</h2>
-      <div class="grid">
+    </div>
+      <div class="card">
+      <h2>控制面板</h2>
+<div class="grid">
         <div class="field">
           <label>面板端口（1024~65535，<b>改完需重启脚本</b>）</label>
           <input type="number" id="f_panel_port" min="1024" max="65535" step="1">
         </div>
       </div>
-
-      <div class="actions">
-        <button type="button" class="primary" id="btnSave">保存并生效</button>
-        <button type="button" class="ghost" id="btnReload">重新载入当前配置</button>
-        <span class="msg" id="msgSave"></span>
-      </div>
-      <ul class="errors" id="errList"></ul>
-    </form>
-  </div>
-
-  <div class="card">
-    <h2>实时日志</h2>
-    <p class="hint">最近 30 条（每 2 秒刷新）</p>
-    <pre class="log" id="logBox">加载中…</pre>
-  </div>
+    </div>
+    </div>
+  </form>
 
   <p class="foot">本面板只监听 127.0.0.1，仅本机可访问</p>
+</div>
+
+<div class="savebar">
+  <div class="savebar-inner">
+    <button type="button" class="primary" id="btnSave">保存并生效</button>
+    <button type="button" class="ghost" id="btnReload">重新载入当前配置</button>
+    <span class="msg" id="msgSave"></span>
+    <ul class="errors" id="errList" style="max-height:72px;overflow:auto;margin:0"></ul>
+  </div>
 </div>
 
 <script>
@@ -426,6 +531,12 @@ function fillForm(cfg){
   $('f_like_key').value = cfg.like?.key || 'z';
   $('f_code_template').value = cfg.code_echo?.template ?? '编码 {code}';
   $('f_code_cooldown').value = cfg.code_echo?.cooldown ?? 30;
+  $('f_code_confirm').checked = cfg.code_echo?.confirm_repeat ?? false;
+  $('f_code_source').value = cfg.code_echo?.source || 'windows';
+  $('f_ai_talk_streamer').checked = cfg.ai_assistant?.talk_streamer ?? true;
+  $('f_ai_reply_viewers').checked = cfg.ai_assistant?.reply_viewers ?? false;
+  $('f_ai_streamer_int').value = cfg.ai_assistant?.streamer_interval ?? 40;
+  $('f_ai_my_nick').value = cfg.ai_assistant?.my_nickname || '';
   $('f_code_per_minute').value = cfg.code_echo?.per_minute ?? 2;
   $('f_code_per_code').value = cfg.code_echo?.per_code ?? 2;
   $('f_panel_port').value = cfg.panel?.port ?? 8765;
@@ -438,6 +549,10 @@ function fillForm(cfg){
   $('f_ai_max_chars').value = cfg.ai_assistant?.max_chars ?? 40;
   $('f_ai_vision').checked = cfg.ai_assistant?.use_vision ?? true;
   $('f_ai_product').value = cfg.ai_assistant?.product_info || '';
+  $('f_ai_api_key').type = 'password';
+  $('btnToggleKey').textContent = '显示';
+  $('f_ai_streamer_prompt').value = cfg.ai_assistant?.streamer_prompt || latest?.default_prompts?.streamer || '';
+  $('f_ai_prompt').value = cfg.ai_assistant?.system_prompt || latest?.default_prompts?.viewer || '';
   $('f_asr_provider').value = cfg.asr?.provider || 'windows';
   $('f_asr_threads').value = cfg.asr?.num_threads ?? 2;
   $('f_asr_model_dir').value = cfg.asr?.model_dir || '';
@@ -464,6 +579,12 @@ async function refresh(){
     $('stLastCode').textContent = s.stats.last_code || '-';
     $('stAi').textContent = s.stats.ai_count || 0;
     $('stLastAi').textContent = s.stats.last_ai_reply || '-';
+    $('stLastDanmu').textContent = s.stats.ai_last_danmu || '-';
+    $('stReplyPath').textContent = s.stats.reply_file_abs || '-';
+    $('stAiHistoryPath').textContent = s.stats.ai_history_abs || '-';
+    $('stMyNick').textContent = s.stats.my_nickname || s.config.ai_assistant?.my_nickname || '自动识别中…';
+    $('stAsrStatus').textContent = s.stats.asr_status || (s.config.asr?.provider === 'sherpa' ? '正在启动 sherpa 引擎…' : '未启动（切到 sherpa 并保存后自动运行）');
+    $('stAsrText').textContent = s.stats.asr_text || '-';
     $('stLastPromo').textContent = s.stats.last_promo_at || '-';
     $('stLastWelcome').textContent = s.stats.last_welcome_at || '-';
     $('hintErr').textContent = s.last_error ? ('最近错误：' + s.last_error) : '';
@@ -542,7 +663,14 @@ function collect(){
       danmu_context: cur.ai_assistant?.danmu_context ?? 20,
       context_minutes: cur.ai_assistant?.context_minutes ?? 2,
       idle_reply_seconds: cur.ai_assistant?.idle_reply_seconds ?? 0,
-      product_info: $('f_ai_product').value.trim()
+      product_info: $('f_ai_product').value.trim(),
+      reply_viewers: $('f_ai_reply_viewers').checked,
+      talk_streamer: $('f_ai_talk_streamer').checked,
+      streamer_interval: Number($('f_ai_streamer_int').value),
+      my_nickname: $('f_ai_my_nick').value.trim(),
+      streamer_prompt: $('f_ai_streamer_prompt').value.trim(),
+      system_prompt: $('f_ai_prompt').value.trim(),
+      keywords: cur.ai_assistant?.keywords || undefined
     },
     asr: {
       provider: $('f_asr_provider').value,
@@ -557,7 +685,9 @@ function collect(){
       template: $('f_code_template').value.trim(),
       cooldown: Number($('f_code_cooldown').value),
       per_minute: Number($('f_code_per_minute').value),
-      per_code: Number($('f_code_per_code').value)
+      per_code: Number($('f_code_per_code').value),
+      confirm_repeat: $('f_code_confirm').checked,
+      source: $('f_code_source').value
     },
     jitter: {
       enabled: $('f_jitter_enabled').checked,
@@ -566,7 +696,8 @@ function collect(){
     panel: {
       enabled: cur.panel?.enabled ?? true,
       port: Number($('f_panel_port').value)
-    }
+    },
+    runtime: cur.runtime || undefined
   };
 }
 
@@ -587,6 +718,61 @@ async function save(){
 ['input','change'].forEach(ev => document.addEventListener(ev, e => {
   if (e.target.closest('#form')) { formDirty = true; updateLimits(); }
 }));
+$('btnTestAi').onclick = async () => {
+  const btn = $('btnTestAi'), msg = $('msgTestAi');
+  btn.disabled = true;
+  msg.className = 'msg';
+  msg.textContent = '正在请求大模型测试（最多等 30 秒，首次加载模型可能偏慢）…';
+  try {
+    const {data} = await post('/api/test_ai', {
+      api_base: $('f_ai_api_base').value.trim(),
+      api_key: $('f_ai_api_key').value.trim(),
+      model: $('f_ai_model').value.trim(),
+      timeout: latest?.config?.ai_assistant?.timeout || 30
+    });
+    if (data.ok) {
+      msg.className = 'msg ok';
+      msg.textContent = (data.warn ? ('已连通，但注意：' + data.warn) : '连接成功！') +
+        ` 实测地址 ${data.endpoint}，模型回复「${data.reply || '（空）'}」（首字 ${data.ttft}s，共 ${data.elapsed}s）`;
+    } else {
+      msg.className = 'msg err';
+      msg.textContent = `测试失败：${data.error || '未知错误'}　实测地址：${data.endpoint || ''}　详情：${data.detail || '-'}`;
+    }
+  } catch (e) {
+    msg.className = 'msg err';
+    msg.textContent = '测试请求异常：' + e;
+  } finally {
+    btn.disabled = false;
+  }
+};
+// 分类标签页切换
+document.querySelectorAll('#tabBar .tabbtn').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#tabBar .tabbtn').forEach(b => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.tabpane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + btn.dataset.tab));
+    window.scrollTo({top: 0, behavior: 'smooth'});
+  };
+});
+$('btnToggleKey').onclick = () => {
+  const inp = $('f_ai_api_key'), btn = $('btnToggleKey');
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  btn.textContent = show ? '隐藏' : '显示';
+};
+$('btnResetStreamerPrompt').onclick = () => {
+  if (latest && latest.default_prompts) {
+    $('f_ai_streamer_prompt').value = latest.default_prompts.streamer || '';
+  }
+  formDirty = true;
+  const m = $('msgPrompt'); m.className = 'msg ok'; m.textContent = '已填入默认主播提示词，点下方「保存并生效」后正式生效';
+};
+$('btnResetViewerPrompt').onclick = () => {
+  if (latest && latest.default_prompts) {
+    $('f_ai_prompt').value = latest.default_prompts.viewer || '';
+  }
+  formDirty = true;
+  const m = $('msgPrompt'); m.className = 'msg ok'; m.textContent = '已填入默认观众提示词，点下方「保存并生效」后正式生效';
+};
 $('btnSave').onclick = save;
 $('btnReload').onclick = () => { if (latest) { fillForm(latest.config); $('msgSave').textContent = '已重新载入'; $('errList').innerHTML=''; } };
 $('btnAllOff').onclick = () => all(false);

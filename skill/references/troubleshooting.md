@@ -256,8 +256,7 @@ python C:/抖音/run_loop.py
 ### 12.4 语音上下文选 sherpa 后不生效 / 没识别到声音
 
 1. 依赖是否装在同一个 Python：`pip install sherpa-onnx pyaudiowpatch numpy`（启动窗口里 `Python:` 那行显示的解释器）。
-2. 模型文件是否齐：`asr.model_dir` 下要有 `encoder*.onnx`（自动优先选 int8，CPU 快）、`decoder*.onnx`、`joiner*.onnx`、`tokens.txt`。模型没下就用脚本：
-   `python scripts/download_sherpa_model.py models`（约 490MB，解压后约 490MB，代码自动选 int8 部分约 155MB）。
+2. 模型文件是否齐：`asr.model_dir` 下要有 `encoder*.onnx`（自动优先选 int8）、**非量化的 `decoder*.onnx` 与 `joiner*.onnx`（不带 int8 字样）**、`tokens.txt`。**不要删掉非 int8 的 decoder/joiner 来省空间**（int8 decoder/joiner 会导致严重叠字）。模型没下就用脚本：`python scripts/download_sherpa_model.py models`（约 490MB，官方包解压后自带两套文件，程序自动按需挑选）。
 3. **听不到声音 / 转写为空**：
    - sherpa 采的是 **Windows 默认播放设备的系统声音回环（WASAPI loopback）**——直播页声音必须是**开启状态**（浏览器标签静音或音量很小会影响；系统扬声器静音一般仍能回环，但有些声卡驱动静音后无输出信号）。
    - 如果用的是 UU 远程等虚拟音频设备，回环会采到虚拟声卡，确认默认输出设备选对了。
@@ -274,3 +273,22 @@ python C:/抖音/run_loop.py
 - AMD 卡选 `win-vulkan` 预编译包（免 ROCm）；16G 显存跑 8B Q4_K_M（约 7~9G 含 KV）够用；若显存紧张换 4B。
 - 压测时看任务管理器"专用 GPU 内存"，不要溢出到"共享 GPU 内存"（一旦溢出解码速度会从几十 tok/s 掉到个位数）。
 - 防火墙只放行 A 机内网 IP，**不要开放公网 8080**。
+
+
+## 13. AI 互动与编码复读实战问题（v1.6.0）
+
+- **sherpa 转写出现大量叠字（如「珍珍珍珠」「戴戴戴」「五五」），但自己听着主播声音没混音、Windows 字幕正常**：
+  根因是 int8 量化的 decoder/joiner 在直播人声上产生重复解码循环，不是音频采集、重采样或断句代码问题。当前版本已自动优先使用非量化 FP32 的 decoder/joiner 配 int8 encoder（实测同段录音叠字从 18~21 降到 0）。若仍出现，检查模型目录里是否缺了不带 `int8` 的 decoder/joiner `.onnx` 文件（或被手动删了）。断句日志 `[ASR] 主播说:` 一句只写一次，「最近听到」预览里偶发个别字重复不影响大模型理解。
+- **sherpa 面板「转写状态」为空 / 日志长时间没有 `[ASR]` 行**：
+  先用任务管理器或音量条确认电脑扬声器确实在放声音（直播间是否静音/暂停）。sherpa 采集的是系统播放回环，扬声器输出静音无信号时不会有转写；一旦恢复声音会自动继续，无需重启。状态框应显示「sherpa 运行中（回环采集本机声音）」；若显示启动失败原因，按提示补齐模型或依赖。
+- **编码复读报错码（例如主播说 5 被发成 55）**：
+  1. 编码复读默认 `code_echo.source=windows` 用 Windows 字幕最稳；若要用 sherpa 做编码源，建议同时打开 `code_echo.confirm_repeat`（同一编码 40 秒内先后听到两次才发，第二次必须是新说出来的话，翻旧句不算）。
+  2. 编码复读和 AI 用不同来源互不干扰：编码默认 Windows，AI 可以照样选 sherpa；两者都发公屏时 AI 会自动避让编码（编码发出后 5 秒内不插话）。
+- **AI 开启后迟迟不回话**：
+  - 先看「AI 最近读到的其他观众弹幕」是否在变、`loop.log` 里是否有 `[AI] 已开启：接主播话=...`。
+  - 若只开了 `talk_streamer`（默认），AI 只在**听到主播说了新内容**后按 `streamer_interval` 间隔触发；主播不放声音/不说话时不硬聊。
+  - 若开了 `reply_viewers` 但一直不回，看日志是否提示冷却或「无新问题」（默认关键词表不含所有词），或先用「测试 API 连接」确认模型接口能通。
+- **AI 发的消息重复、说套话**：
+  v1.6.0 起已内置「最近 6 条已发弹幕注入提示词 + 相似度重写一次 + 仍相似拦截不发」。拦截记录可在 `ai_history.log` 查到（标记 `相似拦截`）。若希望风格更贴近商品，在面板「AI 提示词」里微调规则，或在「商品背景/卖点」（`product_info`）填准商品材质参数，避免模型靠画面猜测编卖点。
+- **担心 API Key 泄露或面板上看到旧版长表单**：
+  面板按 F5 强制刷新（`panel.html` 每次请求从磁盘读取，无需重启脚本即可加载新版页面；但后端 Python 代码更新后必须重启 `run_loop.py` 才生效）。API Key 默认密码框隐藏，点「显示」才会临时明文，刷新后自动恢复隐藏。分享 `config.json` 或截图前务必检查 `ai_assistant.api_key`。

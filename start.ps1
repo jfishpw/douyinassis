@@ -199,6 +199,8 @@ $PyCandidates = @()
 if ($Config -and $Config.runtime -and $Config.runtime.python_path) {
     $PyCandidates += , @([string]$Config.runtime.python_path)
 }
+$HermesVenvPy = Join-Path $env:LOCALAPPDATA 'hermes\hermes-agent\venv\Scripts\python.exe'
+if (Test-Path $HermesVenvPy) { $PyCandidates += , @($HermesVenvPy) }
 foreach ($name in @('python', 'python3')) {
     $src = (Get-Command $name -ErrorAction SilentlyContinue).Source
     if ($src) { $PyCandidates += , @($src) }

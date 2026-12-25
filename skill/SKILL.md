@@ -2,12 +2,12 @@
 name: douyin-live-interact
 display_name: 抖音直播间自动互动
 display_name_en: Douyin Live Auto Interaction
-version: 1.5.0
+version: 1.6.0
 author: "jfishpw"
 category: content
 allowed-tools: Read, Write, Edit, Bash
 description: 抖音网页版直播间自动互动。通过 CDP 控制本机 Chrome，定时发送互动话术、自动欢迎新进用户、空闲时按住 Z 键持续点赞；自带本地控制面板，可独立暂停或恢复任一功能、在线修改全部参数、查看运行状态与日志，支持长期挂机（断线自动重连、未开播自动刷新）。当用户需要抖音直播间自动评论、自动欢迎新用户、自动点赞、直播间自动互动脚本，或需要加控制面板与开关、暂停或继续点赞与欢迎、在线调整话术频率、排查不互动不点赞原因时使用本技能。适用于 Windows 本机 Chrome。
-description_zh: 抖音网页版直播间自动互动：定时话术、自动欢迎新用户、按住 Z 键持续点赞；自带本地控制面板，可单独暂停或恢复任一功能、在线改参数、看运行状态与日志，支持断线重连与未开播自动刷新。
+description_zh: 抖音网页版直播间自动互动：定时话术、自动欢迎、持续点赞、编码复读与可开关 AI 互动；分类标签面板可单独开关、在线改参、自定义提示词，支持断线重连。
 description_en: Automate a Douyin web live room. Scheduled messages, auto-welcome for new viewers, and continuous likes by holding Z. A local panel can pause or resume each feature, edit settings live and show status and logs; auto-reconnect for long unattended runs.
 examples_zh:
   - "帮我在 D:/live 部署抖音直播间自动互动，话术和发送频率我来定"
@@ -23,7 +23,15 @@ examples_en:
 
 ## Overview
 
-本技能提供一套配置驱动的抖音网页版直播间自动互动脚本：通过 CDP 控制带调试端口的本机 Chrome，同时运行四个基础循环——定时发送互动话术（promo，支持多条轮换/随机）、欢迎新进直播间用户（welcome）、空闲时按住 Z 键点赞（like）、编码复读（code_echo，读 Windows 实时辅助字幕）；外加一个**默认关闭、可选开启的 AI 互动循环（ai_assistant）**：调用 OpenAI 兼容 HTTP 大模型接口（B 机 llama-server 或云端 API），结合弹幕提问与主播语音上下文生成短回复，默认通过已登录账号发到公屏（与主播、观众互动），也可切换为写 `reply.txt` / OBS 叠加页。AI 互动的"主播在说什么"上下文可选 Windows 实时辅助字幕或 sherpa-onnx 流式识别（WASAPI 回环采系统声音，支持热词）；**编码复读始终读 Windows 字幕，两者互不影响**。参数集中在 `config.json`，并提供**本地控制面板**（`http://127.0.0.1:8765`）在线暂停/继续各功能、修改全部设置、查看实时状态与日志。
+本技能提供一套配置驱动的抖音网页版直播间自动互动脚本：通过 CDP 控制带调试端口的本机 Chrome，运行四个基础循环——定时话术（promo，多行轮换/随机）、欢迎新用户（welcome）、按住 Z 键点赞（like）、编码复读（code_echo），外加一个**默认关闭的 AI 互动循环（ai_assistant）**：调用 OpenAI 兼容 HTTP 大模型接口（llama-server 或云端 API），结合主播语音转写、弹幕与画面截图生成短回复。
+
+v1.6.0 关键设计（改代码前先看）：
+- **AI 互动方式分开关**：主功能是「接主播的话 / 评论商品」（`talk_streamer` 默认开，`streamer_interval` 秒 ±15% 触发，回复不带 @）；「回复其他观众的弹幕提问」（`reply_viewers`）**独立开关且默认关**（防答错）。
+- **字幕来源解耦**：`asr.provider` 决定 AI 的语音上下文来源（默认 windows，可选 sherpa）；`code_echo.source` 决定编码复读的数据源（**默认 `windows` 仍用稳定的 Windows 字幕**，可选 `sherpa` 或 `follow` 跟随 AI）。编码复读选 sherpa 而 AI 选 windows 时程序会自动另维护一份 sherpa 供编码复读使用。
+- **本账号与防重复保护**：自动读取本账号昵称（`a[href*="/user/self"]` 或 localStorage），公屏里本账号发的所有弹幕（含用户手动打字）和程序发出的所有弹幕都会从 AI 输入里排除；接主播话强制去掉模型输出的 `@` 前缀。接主播话时把最近 6 条 AI 已发弹幕注入提示词避重，输出相似度超阈值先重写一次、仍相似则拦截不发。
+- **sherpa 防叠字铁律**：编码器优先 int8，**decoder（解码器）和 joiner（连接器）必须优先用非量化的 FP32 `.onnx`**——int8 的 decoder/joiner 会在直播人声上造成大量叠字（如「珍珍珍珍」「五五」），换 FP32 后同一段实测叠字从 18~21 降为 0。切勿删掉非 int8 的 decoder/joiner 文件省空间。
+- **面板与密钥安全**：控制面板采用 5 个分类标签页 + 底部固定「保存并生效」栏；API Key 输入框为 `type="password"` 遮罩；支持自定义提示词并一键恢复内置默认（`ai_assistant.streamer_prompt` / `ai_assistant.system_prompt`）；内置「测试 API 连接」按钮（`/api/test_ai`）不通过公屏即可验证大模型接口连通性。
+- **日志文件**：`reply.txt`（脚本目录，UTF-8 带 BOM，每次覆盖写最新一条，供 OBS）；`ai_history.log`（追加写带时间戳的 AI 历史记录，超 3MB 轮转 `.1`）；`loop.log`（完整运行日志）。
 
 ## 前置条件
 
@@ -65,6 +73,13 @@ examples_en:
 | `ai_assistant.max_per_minute` | 每分钟最多 AI 发言条数（1~10） | `2` |
 | `ai_assistant.max_chars` | 单条回复字数上限（10~100） | `40` |
 | `ai_assistant.reply_at_user` | 回复观众提问时带 `@昵称` | `true` |
+| `ai_assistant.reply_viewers` | 是否回复其他观众的弹幕提问（怕答错默认关） | `false` |
+| `ai_assistant.talk_streamer` | 是否接主播的话、评论主播商品（AI 主功能） | `true` |
+| `ai_assistant.streamer_interval` | 主播互动间隔秒数（10~600，±15% 随机浮动） | `40` |
+| `ai_assistant.streamer_prompt` | 自定义主播互动提示词（留空用内置默认，`{max_chars}` 自动替换字数） | 空 |
+| `ai_assistant.system_prompt` | 自定义回复观众提示词（留空用内置默认） | 空 |
+| `ai_assistant.my_nickname` | 本账号昵称（过滤自己发的弹幕，留空自动从页面识别） | 空 |
+| `ai_assistant.history_log` | AI 追加历史记录文件名 | `ai_history.log` |
 | `ai_assistant.use_vision` | 是否附浏览器画面截图给 VLM（接口不支持图片会自动降级纯文本） | `true` |
 | `ai_assistant.reply_file` | 供 OBS 读取的文本文件名 | `reply.txt` |
 | `ai_assistant.product_info` | 手填商品卖点/价格信息（放进 AI 上下文） | 空 |
@@ -87,7 +102,9 @@ examples_en:
 | `like.interval` | 每轮点赞间隔（秒），**最快 1 秒**（下限） | `5` |
 | `like.key` | 点赞快捷键 | `z` |
 | `like.hold` | 每轮按住时长（秒），0.3~60；**不是间隔，不参与随机化** | `2` |
-| `code_echo.enabled` | 编码复读开关：读字幕里的编码并发到公屏 | `true` |
+| `code_echo.enabled` | 编码复读开关：读字幕/识别里的编码并发到公屏 | `true` |
+| `code_echo.source` | 编码复读字幕来源：`windows`（默认最稳）/ `sherpa` / `follow`（跟随上方转写方案） | `windows` |
+| `code_echo.confirm_repeat` | 同一编码需先后听到两次才发（防 ASR 幻听错码如 5→55；开启后只报一遍可能不发） | `false` |
 | `code_echo.template` | 复读话术，必须含 `{code}` 占位符 | `编码 {code}` |
 | `code_echo.cooldown` | 同一编码冷却（秒，10~600） | `30` |
 | `code_echo.per_minute` | 每分钟最多发几条（1~10） | `2` |
@@ -121,10 +138,12 @@ python run_loop.py
 
 浏览器打开 `http://127.0.0.1:8765`（或 start.ps1 自动打开）：
 
-- **功能开关**：促销 / 欢迎 / 点赞 三个开关各自独立（只改对应 `enabled`，不动其他设置）+ 全部暂停/全部恢复，点一下 1~3 秒内生效
-- **详细设置**：直播间地址、话术内容（**多条话术分行填写，可选顺序/随机发送**）与间隔、欢迎文案与频率、点赞参数、面板端口，保存即热生效（端口除外，需重启）
-- **编码复读**：复读话术（含 `{code}`）、同码冷却、每分钟上限、同码次数上限，四项都可在线改；状态区显示「复读次数 / 最近编码」
-- **节奏随机化与频率限制**：一个开关 + 浮动比例（0%~50%，默认 ±10%）；每个间隔输入框后面实时显示「允许范围、最快限制、按当前设定的实际浮动区间」，所见即所存
+面板分 5 个分类标签卡片（底部「保存并生效」固定悬浮，改完任一标签直接点保存即可，一次提交全部配置）：
+- **总览与开关**：促销/欢迎/点赞/编码复读/AI 互动五个开关独立生效 + 全部暂停/全部恢复（1~3 秒生效）；运行状态统计与最近 30 条实时日志
+- **基础与话术**：直播间地址、多行话术（顺序/随机）、欢迎文案、点赞参数、面板端口，保存即热生效（端口除外需重启）
+- **编码复读**：字幕来源、复读话术（含 `{code}`）、二次听到确认开关、三重频率闸门；状态区显示「复读次数 / 最近编码」
+- **AI 互动**：API 地址与 Key（密码框遮罩，附「显示/隐藏」按钮）、「测试 API 连接」按钮（测接口连通性，不往公屏发消息）、互动方式开关、自定义提示词与「恢复默认」按钮
+- **语音与节奏**：转写方案（Windows / sherpa）、sherpa 运行状态与「最近听到」实时预览（选 sherpa 保存后即使不开 AI 也会启动转写供测试）、节奏随机化比例（0~50%）与频率下限提示
 - **手改 config.json 同样有效**：脚本每 1~10 秒检查文件修改时间，变了就自动重载并校验；解析失败/内容有误会保留当前配置继续跑，绝不因一次手误清空配置（`utf-8-sig` 读取，带 BOM 的文件也支持）
 - **运行状态**：CDP 连接状态、PID、运行时长、已欢迎人数、点赞轮数、促销次数
 - **实时日志**：最近 30 条，每 2 秒刷新
@@ -161,7 +180,7 @@ python run_loop.py
 - **别用 `document.cookie` 判断登录**：抖音的 `sessionid` 是 HttpOnly，JS 读不到，会误报"未登录"。要确认登录态用 CDP `Network.getCookies` 或直接看页面头像。
 - **CDP 命令串行**：三个循环线程共用一个 CDP 连接，`CDPClient.send` 全程加锁，避免 id 错乱、响应被错线程吞掉导致随机超时。
 - **点赞与发评论互斥**：两者共用 `send_lock`，保证只在"不发互动"的空闲时点赞；发完评论会 `blur()` 输入框，防止 Z 键打进评论框。
-- **DOM 选择器会随抖音改版失效**：评论框 `[data-slate-editor=true]`、发送按钮 `[data-e2e="live-chatting"] ~ *`、进入消息 `div.webcast-chatroom___bottom_message` 内的 `span.v8LY0gZF`、播放器 `[data-e2e="living-container"]`。若欢迎/发送/点赞失效，先用 Chrome DevTools 重新定位选择器，再改 `run_loop.py` 对应位置。详见 `references/troubleshooting.md`。
+- **DOM 选择器会随抖音改版失效**：评论框 `[data-slate-editor=true]`、发送按钮 `[data-e2e="live-chatting"] ~ *`、弹幕消息行 `div[class~="webcast-chatroom___item"]` 内的昵称 `span.v8LY0gZF`（注意 `bottom_message` 只是末尾动画克隆节点，抓它会拿到空文本导致 AI 一直不触发！）、播放器 `[data-e2e="living-container"]`。若欢迎/发送/点赞失效，先用 Chrome DevTools 重新定位选择器，再改 `run_loop.py` 对应位置。详见 `references/troubleshooting.md`。
 - **促销话术支持多行（每行一条），欢迎语仍单行**：`promo_lines()` 按行拆分、逐行 `one_line()` 归一化、丢弃空行；`send_comment()` 发送前仍把行内换行压成空格（抖音评论不保留换行，且历史上有过多行导致的 JS 语法错误事故）。`promo.mode` 决定取用方式：`sequential` 按游标循环、`random` 随机且避开上一条；**游标只在发送成功后推进**，失败重发仍是同一条，不会漏发。`welcome.message` 必须单行（要和 `@用户名` 拼一行）。
 - **话术必须用 `js_str()` 转成 JS 字面量**：`send_comment` 把话术拼进 `document.execCommand('insertText', ...)` 的 JS 里，**绝不能手工用 f-string + 单引号拼接**。旧实现只转义 `\` 和 `'`，话术带换行（多行话术）会让 JS 报 `SyntaxError: Invalid or unexpected token`，表现为促销每 30 秒重试一次永远发不出（2026-10-31 实战踩到）。现在统一用 `json.dumps` 生成字面量，换行/引号/反斜杠全部安全。
 - **改选择器时引号必须成对**：JS 字符串里少一个 `"` 会让脚本启动即报 `SyntaxError: missing ) after argument list`，表现为无限重试、完全不互动（历史事故）。改完先用 CDP eval 一遍确认能返回 `true`。
@@ -177,7 +196,7 @@ python run_loop.py
 - **AI 防自循环与防翻旧账**：AI 用本账号发的弹幕会出现在公屏里，必须过滤掉本模块刚发过的文本（`exclude_texts` 精确+子串匹配），否则 AI 会回复自己无限循环；开启开关的第一轮只建弹幕基线，不回复开启前已存在的旧弹幕。
 - **SSE 必须手动按 UTF-8 解码**：`llama-server` 返回 `Content-Type: text/event-stream` 且不带 charset，`requests` 的 `iter_lines(decode_unicode=True)` 会按 ISO-8859-1 解码导致中文全乱码——必须 `iter_lines()` 拿 bytes 后 `.decode('utf-8', errors='replace')`（已踩坑实测）。
 - **视觉接口自动降级**：默认带 640×360 JPEG（CDP `Page.captureScreenshot` 截取，避免 ffmpeg 再拉流增加 CPU 解码）。若接口报不支持图片，自动重试纯文本并记住 `_vision_unsupported`，保证纯文本 LLM 也能用。
-- **ASR 分工**：`asr.provider` 只决定给 AI 提供的"主播刚说到什么"上下文（`windows` 读 UIA 字幕 / `sherpa` 用 WASAPI 回环 + sherpa-onnx 流式 Zipformer + `modified_beam_search` 热词）。**编码复读不跟着切**——它仍固定读 Windows 字幕，避免改一个功能弄坏另一个。sherpa 实测 i5-4210U 上 int8 模型 RTF≈0.33（比 Windows 字幕抗负载、支持热词），但 Windows 字幕零部署，所以默认仍是 `windows`。
+- **ASR 与编码复读分工**：`asr.provider` 决定 AI 的语音上下文来源（`windows` 读 UIA 字幕 / `sherpa` 用 WASAPI 回环 + 流式 Zipformer）。编码复读默认由独立的 `code_echo.source=windows` 固定读 Windows 字幕；只有用户把 `code_echo.source` 设为 `sherpa` 或 `follow` 时才会走 sherpa（与 AI 共用同一份引擎或单独辅助引擎，不重复开两份除非来源确实不同）。sherpa 运行时**强制优先选 FP32 非量化的 decoder/joiner**（防 int8 解码器叠字）配 int8 encoder，关闭 sherpa 时只置停止标志让采集线程自己关 PortAudio 流，避免跨线程 stop_stream 卡死退出。
 - **暂停 = enabled=false，不是杀线程**：三个循环在 enabled=false 时轻量空转（2 秒轮询一次配置），面板随时能恢复；循环每轮重读 `CONFIG` 全局对象，所以面板保存后下个周期即生效，无需重启。新增功能时也要遵守：循环体内的参数一律从 CONFIG 现读，不要提到循环外缓存。
 - **控制面板只监听 127.0.0.1**：`ThreadingHTTPServer` 绑定本地回环，端口占用时自动顺延 10 个；`/api/state`、`/api/control`、`/api/config` 三个接口，POST 请求体上限 100KB。config 写入走临时文件 + `os.replace` 原子替换，避免读到半截 JSON。
 - **开关只动一个字段**：`set_switches` 深拷贝当前内存配置 → 只改目标 `enabled` → 校验 → 落盘，其他话术/间隔/开关原样保留；`{"all": false}` 只是批量入口。

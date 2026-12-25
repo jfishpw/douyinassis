@@ -32,14 +32,12 @@
   },
   "code_echo": {
     "enabled": true,
+    "source": "windows",
     "template": "编码 {code}",
     "cooldown": 30,
     "per_minute": 2,
-    "per_code": 2
-  },
-  "panel": {
-    "enabled": true,
-    "port": 8765
+    "per_code": 2,
+    "confirm_repeat": false
   },
   "ai_assistant": {
     "enabled": false,
@@ -53,6 +51,11 @@
     "max_chars": 40,
     "hard_max_chars": 60,
     "reply_at_user": true,
+    "reply_viewers": false,
+    "talk_streamer": true,
+    "streamer_interval": 40,
+    "history_log": "ai_history.log",
+    "my_nickname": "",
     "reply_channel": "chat",
     "always_write_file": true,
     "reply_file": "reply.txt",
@@ -62,31 +65,9 @@
     "context_minutes": 2,
     "idle_reply_seconds": 0,
     "product_info": "",
-    "keywords": [
-      "?",
-      "？",
-      "多少",
-      "价格",
-      "多少钱",
-      "几块",
-      "怎么买",
-      "咋买",
-      "链接",
-      "小黄车",
-      "尺码",
-      "码数",
-      "尺寸",
-      "多大",
-      "几号",
-      "编码",
-      "哪款",
-      "颜色",
-      "材质",
-      "发货",
-      "包邮",
-      "售后",
-      "优惠"
-    ]
+    "keywords": [],
+    "streamer_prompt": "",
+    "system_prompt": ""
   },
   "asr": {
     "provider": "windows",
@@ -95,5 +76,9 @@
     "capture_mode": "loopback",
     "hotwords_file": "",
     "hotwords_score": 1.5
+  },
+  "panel": {
+    "enabled": true,
+    "port": 8765
   }
 }

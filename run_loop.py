@@ -93,11 +93,13 @@ DEFAULT_CONFIG = {
         "hold": 2,                # 每轮按住时长（秒）：按住不放才连续点赞，单击无效
     },
     "code_echo": {
-        "enabled": True,          # 读 Windows 实时辅助字幕，命中编码就发公屏
+        "enabled": True,          # 读语音转写/字幕，命中编码就发公屏
+        "source": "windows",      # 编码复读字幕来源：windows（默认最稳）/ sherpa / follow（跟随上方转写方案）
         "template": "编码 {code}",  # 发送模板，{code} 会被替换成编码
         "cooldown": 30,           # 同一编码冷却（秒）
         "per_minute": 2,          # 每分钟最多发几条
         "per_code": 2,            # 同一编码一场最多发几次
+        "confirm_repeat": False,  # 二次听到确认后才发（防 ASR 幻听如 5→55；开启后只报一遍可能不发）
     },
     "ai_assistant": {
         "enabled": False,         # AI 互动总开关（默认关闭，不破坏现有功能）
@@ -111,6 +113,11 @@ DEFAULT_CONFIG = {
         "max_chars": 40,          # 单条回复目标字数上限
         "hard_max_chars": 60,     # 含 @昵称 的硬截断上限
         "reply_at_user": True,    # 回复观众提问时带 @昵称
+        "reply_viewers": False,   # 是否回复其他观众的弹幕提问（怕答错默认关，主做接主播话）
+        "talk_streamer": True,    # 接主播的话 / 评论主播商品（AI 开启后的主功能）
+        "streamer_interval": 40,  # 主播互动间隔秒数（带 ±15% 随机浮动，最小 10 秒）
+        "history_log": "ai_history.log",  # AI 历史记录日志（追加写不覆盖，带时间戳）
+        "my_nickname": "",        # 本账号昵称（用于排除自己发的弹幕；留空自动从页面识别）
         "reply_channel": "chat",  # chat 发公屏 / file 写文件 / both 两者
         "always_write_file": True, # 同时写 reply.txt（供 OBS 文本源读取）
         "reply_file": "reply.txt",
@@ -148,6 +155,14 @@ STATE = {
     'ai_count': 0,
     'last_ai_reply': '',
     'last_ai_at': '',
+    'ai_last_danmu': '',
+    'asr_status': '',
+    'asr_text': '',
+    'asr_full': '',
+    'last_sent_ts': 0.0,
+    'self_sent_recent': [],
+    'last_code_ts': 0.0,
+    'my_nickname': '',
     'last_error': '',
 }
 
@@ -322,6 +337,10 @@ def validate_config(cfg):
     ce = cfg.get('code_echo') or {}
     if not isinstance(ce.get('enabled', True), bool):
         errs.append('编码复读开关必须是布尔值')
+    if not isinstance(ce.get('confirm_repeat', False), bool):
+        errs.append('编码二次确认开关必须是布尔值')
+    if str(ce.get('source', 'windows')) not in ('windows', 'sherpa', 'follow'):
+        errs.append('编码复读字幕来源只能是 windows / sherpa / follow')
     tpl = ce.get('template', DEFAULT_CONFIG['code_echo']['template'])
     if not isinstance(tpl, str) or not tpl.strip() or len(tpl) > 100:
         errs.append('编码复读话术必须是非空字符串且不超过 100 字')
@@ -341,6 +360,10 @@ def validate_config(cfg):
     ai = cfg.get('ai_assistant') or {}
     if not isinstance(ai.get('enabled', False), bool):
         errs.append('AI 互动开关必须是布尔值')
+    if not isinstance(ai.get('reply_viewers', False), bool):
+        errs.append('回复观众开关必须是布尔值')
+    if not isinstance(ai.get('talk_streamer', True), bool):
+        errs.append('接主播话开关必须是布尔值')
     base = str(ai.get('api_base') or '')
     if ai.get('enabled', False) and not base.startswith(('http://', 'https://')):
         errs.append('启用 AI 互动时，大模型 API 地址必须以 http:// 或 https:// 开头（如 http://B机IP:8080/v1）')
@@ -349,6 +372,7 @@ def validate_config(cfg):
     for key, lo, hi, name in (('cooldown', 5, 600, 'AI 冷却时间'),
                               ('max_per_minute', 1, 10, 'AI 每分钟上限'),
                               ('max_chars', 10, 100, 'AI 单条字数'),
+                              ('streamer_interval', 10, 600, '主播互动间隔'),
                               ('timeout', 5, 300, 'AI 请求超时')):
         try:
             v = float(ai.get(key, DEFAULT_CONFIG['ai_assistant'][key]))
@@ -362,6 +386,10 @@ def validate_config(cfg):
     kws = ai.get('keywords')
     if kws is not None and not isinstance(kws, list):
         errs.append('AI 触发关键词必须是数组（字符串列表）')
+    for pk, pname in (('streamer_prompt', '主播互动提示词'), ('system_prompt', '回复观众提示词')):
+        pv = ai.get(pk)
+        if pv is not None and (not isinstance(pv, str) or len(pv) > 4000):
+            errs.append(f'{pname}必须是文本且不超过 4000 字（留空则使用内置默认）')
     ac = cfg.get('asr') or {}
     if (ac.get('provider') or 'windows') not in ('windows', 'sherpa'):
         errs.append('语音转写来源只能是 windows（Windows 字幕）或 sherpa（sherpa-onnx）')
@@ -455,6 +483,72 @@ def set_switches(payload):
     return []
 
 
+def test_ai_connection(payload):
+    """测试大模型 API 是否可用：用面板当前填写的参数发一次最小真实对话（不发公屏、不要求先保存）。"""
+    api_base = str((payload or {}).get('api_base') or '').strip()
+    if not api_base:
+        return {'ok': False, 'error': '请先填写大模型 API 地址'}
+    if not api_base.startswith(('http://', 'https://')):
+        api_base = 'http://' + api_base
+    try:
+        timeout = float((payload or {}).get('timeout') or 30)
+    except Exception:
+        timeout = 30.0
+    timeout = max(5.0, min(30.0, timeout))
+    try:
+        import ai_interaction
+    except Exception as e:
+        return {'ok': False, 'error': f'ai_interaction.py 加载失败: {brief_error(e)}'}
+    client = ai_interaction.LLMClient(
+        api_base=api_base,
+        api_key=str((payload or {}).get('api_key') or ''),
+        model=str((payload or {}).get('model') or '').strip() or 'qwen3-vl-8b',
+        timeout=timeout,
+        log_fn=lambda _m: None,
+    )
+    endpoint = client.endpoint()
+    t0 = time.time()
+    try:
+        text, ttft = client.chat_stream(
+            [{'role': 'user', 'content': '这是连通性测试，请只回复两个字：正常'}],
+            max_tokens=48, temperature=0.0,
+        )
+        elapsed = round(time.time() - t0, 2)
+        res = {'ok': True, 'endpoint': endpoint, 'reply': (text or '')[:100],
+               'ttft': round(float(ttft or 0), 2), 'elapsed': elapsed}
+        if not (text or '').strip():
+            res['warn'] = '服务端连通且有响应，但没有返回正文 content（思考型模型可能把 token 用在 reasoning 上了）'
+        return res
+    except Exception as e:
+        msg = str(e or '')
+        tip = ''
+        if isinstance(e, requests.exceptions.Timeout):
+            tip = f'超时（{timeout:.0f} 秒内未响应）：检查 IP 是否可达、模型是否还在加载，或首次推理较慢'
+        elif isinstance(e, requests.exceptions.ConnectionError):
+            tip = '无法连接（拒绝连接/网络不通）：检查 IP、端口、llama-server 是否启动并加了 --host 0.0.0.0，以及防火墙是否放行端口'
+        elif msg.startswith('HTTP '):
+            code = msg.split()[1] if len(msg.split()) > 1 else ''
+            if code in ('401', '403'):
+                tip = '鉴权失败：API Key 错误或为空'
+            elif code == '404':
+                tip = '路径或模型名不对（404）：地址填 http://IP:端口 或 http://IP:端口/v1 均可（程序会自动拼 /chat/completions）；模型名称要和 llama-server 加载/alias 的名字一致'
+            elif code == '400':
+                tip = '请求被服务端拒绝（400）：常见原因是模型名称不匹配（下方括号里有服务端返回的具体原因）'
+        return {'ok': False, 'endpoint': endpoint, 'error': tip or '请求失败',
+                'detail': brief_error(e, 200)}
+
+
+def _get_default_prompts():
+    try:
+        import ai_interaction
+        return {
+            'streamer': ai_interaction.STREAMER_SYSTEM_PROMPT,
+            'viewer': ai_interaction.DEFAULT_SYSTEM_PROMPT,
+        }
+    except Exception:
+        return {'streamer': '', 'viewer': ''}
+
+
 def get_state():
     """面板轮询的完整状态（顺带检查 config.json 是否被外部修改）。"""
     reload_if_changed()
@@ -468,6 +562,7 @@ def get_state():
         'config': cfg,
         # 频率限制与随机化参数：面板界面直接读这里，保证提示与后端校验一致
         'limits': {k: {'min': v[0], 'max': v[1], 'label': v[2]} for k, v in LIMITS.items()},
+        'default_prompts': _get_default_prompts(),
         'jitter_max': JITTER_MAX,
         'features': [{'key': k, 'label': label, 'enabled': bool(cfg[k].get('enabled'))}
                      for k, label in FEATURES],
@@ -479,6 +574,18 @@ def get_state():
             'ai_count': STATE.get('ai_count', 0),
             'last_ai_reply': STATE.get('last_ai_reply', ''),
             'last_ai_at': STATE.get('last_ai_at', ''),
+            'ai_last_danmu': STATE.get('ai_last_danmu', ''),
+            'reply_file_abs': (str((cfg.get('ai_assistant') or {}).get('reply_file') or 'reply.txt')
+                               if os.path.isabs(str((cfg.get('ai_assistant') or {}).get('reply_file') or 'reply.txt'))
+                               else os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                 str((cfg.get('ai_assistant') or {}).get('reply_file') or 'reply.txt'))),
+            'asr_status': STATE.get('asr_status', ''),
+            'ai_history_abs': (str((cfg.get('ai_assistant') or {}).get('history_log') or 'ai_history.log')
+                               if os.path.isabs(str((cfg.get('ai_assistant') or {}).get('history_log') or 'ai_history.log'))
+                               else os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                 str((cfg.get('ai_assistant') or {}).get('history_log') or 'ai_history.log'))),
+            'my_nickname': STATE.get('my_nickname', ''),
+            'asr_text': STATE.get('asr_text', ''),
             'last_code': STATE.get('last_code', ''),
             'last_promo_at': STATE['last_promo_at'],
             'last_welcome_at': (time.strftime('%H:%M:%S', time.localtime(last_welcome_at[0]))
@@ -1109,6 +1216,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._send(400, {'ok': False, 'errors': errs})
             else:
                 self._send(200, {'ok': True, 'state': get_state()})
+        elif path == '/api/test_ai':
+            self._send(200, test_ai_connection(payload))
         else:
             self._send(404, {'ok': False, 'error': 'not found'})
 
@@ -1153,6 +1262,13 @@ _lock_handle = None               # 单实例锁的文件句柄（退出时要�
 def thread_safe_send(client, text):
     with send_lock:
         send_comment(client, text)
+        # 统一记录本程序发出的所有弹幕（促销/欢迎/编码复读/AI），供 AI 排除自己的账号消息，防止自循环
+        now = time.time()
+        recent = STATE.setdefault('self_sent_recent', [])
+        recent.append((now, text))
+        if len(recent) > 120:
+            del recent[:-120]
+        STATE['last_sent_ts'] = now
 
 
 # ---------- 编码复读：读 Windows 实时辅助字幕 → 提取编码 → 发公屏 ----------
@@ -1181,7 +1297,7 @@ CE_PRICE = re.compile(r'(?:\d+(?:\.\d+)?\s*(?:米|元|块|块钱|万))|(?:价格
 CE_OVERLAP = 40
 
 code_state = {'last': {}, 'counts': {}, 'sent': [], 'ui': None, 'no_uia_logged': False,
-              'block_log': {}}
+              'block_log': {}, 'pending': {}}
 CAPTION_ID = 'CaptionsTextBlock'
 
 
@@ -1212,8 +1328,9 @@ def ce_normalize(s):
     return out if out.isdigit() else None
 
 
-def _ce_matches(text):
-    """提取候选编码，带位置：返回 [(code, 片段, 起始下标, 结束下标)]。"""
+def _ce_matches(text, keep_all=False):
+    """提取候选编码，带位置：返回 [(code, 片段, 起始下标, 结束下标)]。
+    keep_all=True 时按区间合并重叠命中（同一句话不会被多个正则算两次），但保留后面新说的同一编码位置。"""
     flat = re.sub(r'[\s\u3000]+', '', str(text or ''))
     found = []
 
@@ -1234,6 +1351,19 @@ def _ce_matches(text):
                 found.append((num, m.group(0), m.start(), m.end()))
 
     prefixed = {c for c, *_ in found if c and c[0].isalpha()}
+    if keep_all:
+        items = sorted(
+            [(c, f, s, e) for c, f, s, e in found if not (c.isdigit() and any(c == q[1:] for q in prefixed))],
+            key=lambda x: (x[2], x[3]))
+        merged = []
+        for c, f, s, e in items:
+            if merged and merged[-1][0] == c and s < merged[-1][3]:
+                prev = merged[-1]
+                merged[-1] = (prev[0], prev[1], prev[2], max(prev[3], e))
+            else:
+                merged.append((c, f, s, e))
+        merged.sort(key=lambda x: x[3])
+        return merged
     seen, out = set(), []
     for code, frag, start, end in found:
         if code in seen:
@@ -1344,18 +1474,16 @@ def code_record(code):
 
 
 def code_echo_loop(client, stop_flag):
-    """读 Windows 实时辅助字幕，命中编码就发公屏。暂停时轻量空转。"""
+    """读语音转写文本（默认 Windows 实时字幕；asr.provider=sherpa 时读 sherpa 转写），命中编码就发公屏。"""
     log('[复读] 循环已启动')
-    auto = load_uia()
-    if auto is None:
-        log('[复读] 依赖缺失，本循环不工作（其余功能不受影响）')
-        return
+    auto = None
     tb = None
     # processed = None 表示"还没建立基线"。字幕文本是**累积**的（整场历史都在里面），
     # 首次启用或从暂停恢复时，必须把当前长度当作基线，只处理之后新增的部分，
     # 否则会把开启前说过的编码全部补发一遍，还会把这些历史编码的配额吃光，
     # 导致当前正在说的编码反而发不出去（2026-11-15 实测踩到）。
     processed = None
+    last_src = None
     last_resolve = 0.0
     missing_logged = 0.0
 
@@ -1363,31 +1491,65 @@ def code_echo_loop(client, stop_flag):
         cfg = (CONFIG or DEFAULT_CONFIG).get('code_echo') or {}
         if not cfg.get('enabled'):
             processed = None          # 重新启用时重新取基线，不补发历史
+            code_state['pending'].clear()
             if stop_flag.wait(2):
                 return
             continue
 
-        if tb is None or time.time() - last_resolve > 10:
-            tb = find_caption_block(auto)
-            last_resolve = time.time()
-        if tb is None:
-            if time.time() - missing_logged > 60:
-                log('[复读] 没找到 Windows 实时辅助字幕窗口（设置 → 辅助功能 → 字幕，或 Win+Ctrl+L）')
-                missing_logged = time.time()
-            if stop_flag.wait(5):
-                return
-            continue
-
-        try:
-            text = tb.Name or ''
-        except Exception:
+        src_sel = str(cfg.get('source') or 'windows')
+        if src_sel == 'follow':
+            src_kind = ((CONFIG or DEFAULT_CONFIG).get('asr') or {}).get('provider') or 'windows'
+        else:
+            src_kind = src_sel
+        if src_kind != last_src:
+            # 切换转写来源时重新建基线，避免跨来源把旧文本当成新内容发出去
+            processed = None
             tb = None
-            continue
+            last_src = src_kind
+
+        if src_kind == 'sherpa':
+            # 直接复用 AI 线程里同一份 sherpa 引擎的转写结果（不重复开识别器/音频流）
+            st = STATE.get('asr_status') or ''
+            if st.startswith('sherpa 启动失败'):
+                if time.time() - missing_logged > 30:
+                    log(f'[复读] {st}')
+                    missing_logged = time.time()
+                if stop_flag.wait(3):
+                    return
+                continue
+            text = STATE.get('asr_full') or ''
+            src_label = 'sherpa 转写'
+        else:
+            if auto is None:
+                auto = load_uia()
+            if auto is None:
+                if time.time() - missing_logged > 60:
+                    log('[复读] Windows 字幕模式缺少 uiautomation 依赖；也可把下方转写方案切到 sherpa-onnx')
+                    missing_logged = time.time()
+                if stop_flag.wait(10):
+                    return
+                continue
+            if tb is None or time.time() - last_resolve > 10:
+                tb = find_caption_block(auto)
+                last_resolve = time.time()
+            if tb is None:
+                if time.time() - missing_logged > 60:
+                    log('[复读] 没找到 Windows 实时辅助字幕窗口（设置 → 辅助功能 → 字幕，或 Win+Ctrl+L；也可把转写方案切到 sherpa）')
+                    missing_logged = time.time()
+                if stop_flag.wait(5):
+                    return
+                continue
+            try:
+                text = tb.Name or ''
+            except Exception:
+                tb = None
+                continue
+            src_label = 'Windows 字幕'
 
         if processed is None:
             # 建立基线：跳过已有内容，只处理此刻之后新增的字幕
             processed = len(text)
-            log(f'[复读] 开始监听字幕（跳过已有 {processed} 字历史，不补发旧编码）')
+            log(f'[复读] 开始监听 {src_label}（跳过已有 {processed} 字历史，不补发旧编码）')
             if stop_flag.wait(0.6):
                 return
             continue
@@ -1406,7 +1568,7 @@ def code_echo_loop(client, stop_flag):
         window = text[window_start:]
         processed = len(text)
 
-        for code, frag, _s, _e in _ce_matches(window):
+        for code, frag, _s, _e in _ce_matches(window, keep_all=True):
             if stop_flag.is_set():
                 return
             if window_start + _e <= prev:        # 整段落在已处理区 → 老内容，跳过
@@ -1419,6 +1581,16 @@ def code_echo_loop(client, stop_flag):
                     log(f'[复读] {code} 未发送：{reason}（日志抑制 20 秒）')
                     code_state['block_log'][code] = now
                 continue
+            # 二次确认：同一句因边界推进不会被重复读到，所以第二次命中必然是后续新说出来的
+            if cfg.get('confirm_repeat', False):
+                now = time.time()
+                first_ts = code_state['pending'].get(code)
+                if first_ts is None or now - first_ts > 40:
+                    code_state['pending'][code] = now
+                    log(f'[复读] 候选编码 {code} 首次出现，先不发，40 秒内再听到一次确认（防幻听错码）')
+                    continue
+                code_state['pending'].pop(code, None)
+                log(f'[复读] 编码 {code} 已二次听到确认，准备发送')
             template = str(cfg.get('template') or '编码 {code}')
             msg = template.replace('{code}', code)
             # 随机延迟 0.6~2 秒，避免"说完立刻复制"的机械感
@@ -1427,6 +1599,7 @@ def code_echo_loop(client, stop_flag):
             try:
                 thread_safe_send(client, msg)
                 code_record(code)
+                STATE['last_code_ts'] = time.time()
                 STATE['code_count'] = STATE.get('code_count', 0) + 1
                 STATE['last_code'] = code
                 log(f'[复读] {code} → 已发公屏「{msg}」（原文：{frag[:24]}）')
